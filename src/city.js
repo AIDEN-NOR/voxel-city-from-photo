@@ -18,10 +18,13 @@ window.VoxelApp = window.VoxelApp || {};
   }
 
   /**
-   * Лёгкое клонирование шаблонной группы InstancedMesh с общими GPU-буферами (нулевые расходы VRAM).
+   * Лёгкое рекурсивное клонирование шаблонной группы с общими GPU-буферами (нулевые расходы VRAM).
    */
   function cloneVoxelTemplate(srcGroup) {
     const g = new THREE.Group();
+    g.position.copy(srcGroup.position);
+    g.rotation.copy(srcGroup.rotation);
+    g.scale.copy(srcGroup.scale);
     srcGroup.children.forEach((child) => {
       if (child.isInstancedMesh) {
         const m = new THREE.InstancedMesh(child.geometry, child.material, child.count);
@@ -38,6 +41,8 @@ window.VoxelApp = window.VoxelApp || {};
         m.castShadow = child.castShadow;
         m.receiveShadow = child.receiveShadow;
         g.add(m);
+      } else if (child.isGroup) {
+        g.add(cloneVoxelTemplate(child));
       }
     });
     return g;
@@ -188,7 +193,8 @@ window.VoxelApp = window.VoxelApp || {};
           depth: item.depth,
           roofType: item.roofType,
           sideWindows: item.sideWindows,
-          recessDepth: item.recessDepth !== undefined ? item.recessDepth : 1,
+          recessDepth: item.recessDepth !== undefined ? item.recessDepth : 4,
+          archProtrusion: item.archProtrusion !== undefined ? item.archProtrusion : 2,
           ultraSharp: item.ultraSharp !== false,
           facadeTexture: facadeTex,
           castShadows: true

@@ -10,177 +10,320 @@ window.VoxelApp = window.VoxelApp || {};
   }
 
   /**
-   * Строит высокочёткий 3D-рельеф фасада (BufferGeometry) с точным UV-маппингом 2K-текстуры
-   * на каждую переднюю грань и 3D-откосами (глубиной) вокруг окон и дверей.
+   * Вычисляет 2D-карту рельефа фасада (в вокселях относительно zBase):
+   * - отрицательные значения: глубокие проёмы окон и дверей
+   * - положительные значения: подоконники, карнизы и светлые выступающие элементы (балконы/наличники)
    */
-  function buildUltraSharpFacadeMesh(grid, D, recessDepth, facadeTexture, castShadows) {
+  function computeFacadeReliefMap(grid, recessDepth, archProtrusion) {
+    const W = grid.width;
+    const H = grid.height;
+    const types = grid.types;
+    const colors = grid.colors;
+    const wc = grid.wallColor;
+    const wallLuma = 0.299 * wc.r + 0.587 * wc.g + 0.114 * wc.b;
+
+    const zOff = new Float32Array(W * H);
+
+    // 1. Базовая глубина проёмов + светлые выступы
+    for (let y = 0; y < H; y++) {
+      const gy = H - 1 - y;
+      for (let x = 0; x < W; x++) {
+        const gi = gy * W + x;
+        const t = types[gi];
+        const idx = y * W + x;
+
+        if (t === TYPE_EMPTY) {
+          zOff[idx] = -9999;
+        } else if (t === TYPE_WINDOW) {
+          zOff[idx] = -recessDepth;
+        } else if (t === TYPE_DOOR) {
+          zOff[idx] = -recessDepth * 1.25;
+        } else if (archProtrusion > 0) {
+          const r = colors[gi * 3];
+          const g = colors[gi * 3 + 1];
+          const b = colors[gi * 3 + 2];
+          const l = 0.299 * r + 0.587 * g + 0.114 * b;
+          const diff = l - wallLuma;
+          if (diff > 18) {
+            // Светлые балконы, наличники, карнизы выступают наружу
+            zOff[idx] = archProtrusion * Math.min(1, (diff - 18) / 36);
+          } else {
+            zOff[idx] = 0;
+          }
+        } else {
+          zOff[idx] = 0;
+        }
+      }
+    }
+
+    // 2. Лёгкое сглаживание выступов (только среди стеновых клеток), чтобы не было «иголок»
+    if (archProtrusion > 0) {
+      const smooth = new Float32Array(zOff);
+      for (let y = 1; y < H - 1; y++) {
+        for (let x = 1; x < W - 1; x++) {
+          const idx = y * W + x;
+          if (zOff[idx] < 0) continue;
+          let sum = zOff[idx] * 2, cnt = 2;
+          const nbs = [idx - 1, idx + 1, idx - W, idx + W];
+          for (let k = 0; k < 4; k++) {
+            if (zOff[nbs[k]] >= 0) { sum += zOff[nbs[k]]; cnt++; }
+          }
+          // Квантуем выступ в 2 ступени для чёткого архитектурного силуэта
+          const v = sum / cnt;
+          smooth[idx] = v > archProtrusion * 0.48 ? archProtrusion : 0;
+        }
+      }
+      zOff.set(smooth);
+    }
+
+    // 3. Подоконники и верхние перемычки вокруг окон (выступают наружу)
+    if (recessDepth > 0 && archProtrusion > 0) {
+      const sill = Math.max(0.7, archProtrusion * 0.65);
+      for (let y = 0; y < H - 1; y++) {
+        const gyAbove = H - 1 - (y + 1);
+        const gyCur = H - 1 - y;
+        for (let x = 0; x < W; x++) {
+          if (types[gyCur * W + x] === TYPE_WALL && types[gyAbove * W + x] === TYPE_WINDOW) {
+            zOff[y * W + x] = Math.max(zOff[y * W + x], sill);
+          }
+        }
+      }
+    }
+
+    return zOff;
+  }
+
+  /**
+   * Строит объёмный 3D-фасад с глубокими проёмами, затенёнными откосами (AO),
+   * выступающими подоконниками/балконами и отдельным глянцевым стеклом окон.
+   */
+  function buildUltraSharpFacadeMesh(grid, D, recessDepth, archProtrusion, facadeTexture, castShadows) {
     const W = grid.width;
     const H = grid.height;
     const types = grid.types;
     const ox = -W * 0.5;
     const zBase = D * 0.5;
-    const rd = recessDepth > 0 ? recessDepth : 0;
 
-    // Глубина передней поверхности для каждой клетки (NaN = пусто)
+    const zOff = computeFacadeReliefMap(grid, recessDepth, archProtrusion);
     const zMap = new Float32Array(W * H);
-    for (let y = 0; y < H; y++) {
-      const gy = H - 1 - y;
-      for (let x = 0; x < W; x++) {
-        const t = types[gy * W + x];
-        if (t === TYPE_EMPTY) {
-          zMap[y * W + x] = -9999;
-        } else if (rd > 0 && (t === TYPE_WINDOW || t === TYPE_DOOR)) {
-          zMap[y * W + x] = zBase - rd;
-        } else {
-          zMap[y * W + x] = zBase;
-        }
-      }
+    for (let i = 0; i < W * H; i++) {
+      zMap[i] = zOff[i] < -9000 ? -9999 : zBase + zOff[i];
     }
 
-    const positions = [];
-    const normals = [];
-    const uvs = [];
+    // Два буфера: матовые стены/откосы (с vertexColors AO) и глянцевое стекло окон
+    const wallBuf = { pos: [], norm: [], uv: [], col: [] };
+    const glassBuf = { pos: [], norm: [], uv: [] };
 
-    const pushQuad = (
-      x0, y0, z0, u0, v0,
-      x1, y1, z1, u1, v1,
-      x2, y2, z2, u2, v2,
-      x3, y3, z3, u3, v3,
+    const pushWallQuad = (
+      x0, y0, z0, u0, v0, c0,
+      x1, y1, z1, u1, v1, c1,
+      x2, y2, z2, u2, v2, c2,
+      x3, y3, z3, u3, v3, c3,
       nx, ny, nz
     ) => {
-      // Треугольник 1: 0-1-2, Треугольник 2: 0-2-3
-      positions.push(
+      wallBuf.pos.push(
         x0, y0, z0, x1, y1, z1, x2, y2, z2,
         x0, y0, z0, x2, y2, z2, x3, y3, z3
       );
-      normals.push(
+      wallBuf.norm.push(
         nx, ny, nz, nx, ny, nz, nx, ny, nz,
         nx, ny, nz, nx, ny, nz, nx, ny, nz
       );
-      uvs.push(
+      wallBuf.uv.push(
+        u0, v0, u1, v1, u2, v2,
+        u0, v0, u2, v2, u3, v3
+      );
+      wallBuf.col.push(
+        c0, c0, c0, c1, c1, c1, c2, c2, c2,
+        c0, c0, c0, c2, c2, c2, c3, c3, c3
+      );
+    };
+
+    const pushGlassQuad = (
+      x0, y0, z0, u0, v0,
+      x1, y1, z1, u1, v1,
+      x2, y2, z2, u2, v2,
+      x3, y3, z3, u3, v3
+    ) => {
+      glassBuf.pos.push(
+        x0, y0, z0, x1, y1, z1, x2, y2, z2,
+        x0, y0, z0, x2, y2, z2, x3, y3, z3
+      );
+      glassBuf.norm.push(
+        0, 0, 1, 0, 0, 1, 0, 0, 1,
+        0, 0, 1, 0, 0, 1, 0, 0, 1
+      );
+      glassBuf.uv.push(
         u0, v0, u1, v1, u2, v2,
         u0, v0, u2, v2, u3, v3
       );
     };
 
     const getZ = (x, y) => {
-      if (x < 0 || x >= W || y < 0 || y >= H) return -9999;
-      return zMap[y * W + x];
+      if (x < 0 || x >= W || y < 0 || y >= H) return zBase - 0.5;
+      const v = zMap[y * W + x];
+      return v < -9000 ? zBase - 0.5 : v;
     };
 
+    // Константы Ambient Occlusion на откосах (глубже = темнее)
+    const aoOuter = 0.94;
+    const aoInner = 0.48;
+
     for (let y = 0; y < H; y++) {
+      const gy = H - 1 - y;
       const v0 = y / H;
       const v1 = (y + 1) / H;
-      const vm = (v0 + v1) * 0.5;
       for (let x = 0; x < W; x++) {
         const z = zMap[y * W + x];
         if (z < -9000) continue;
 
+        const t = types[gy * W + x];
         const u0 = x / W;
         const u1 = (x + 1) / W;
-        const um = (u0 + u1) * 0.5;
         const px0 = ox + x;
         const px1 = ox + x + 1;
         const py0 = y;
         const py1 = y + 1;
 
-        // Передняя грань (+Z) с точной проекцией 2K-текстуры
-        pushQuad(
-          px0, py0, z, u0, v0,
-          px1, py0, z, u1, v0,
-          px1, py1, z, u1, v1,
-          px0, py1, z, u0, v1,
-          0, 0, 1
-        );
+        // Передняя грань (+Z)
+        if (t === TYPE_WINDOW) {
+          pushGlassQuad(
+            px0, py0, z, u0, v0,
+            px1, py0, z, u1, v0,
+            px1, py1, z, u1, v1,
+            px0, py1, z, u0, v1
+          );
+        } else {
+          // Углублённые двери чуть приглушены по AO, выступающие балконы — яркие
+          const cFront = t === TYPE_DOOR ? 0.78 : 1.0;
+          pushWallQuad(
+            px0, py0, z, u0, v0, cFront,
+            px1, py0, z, u1, v0, cFront,
+            px1, py1, z, u1, v1, cFront,
+            px0, py1, z, u0, v1, cFront,
+            0, 0, 1
+          );
+        }
 
-        // 3D-откосы при перепаде глубины с соседями (окна/двери)
-        if (rd > 0) {
-          const zRight = getZ(x + 1, y);
-          if (zRight > -9000 && zRight < z) {
-            pushQuad(
-              px1, py0, z, u1, v0,
-              px1, py0, zRight, u1, v0,
-              px1, py1, zRight, u1, v1,
-              px1, py1, z, u1, v1,
-              1, 0, 0
-            );
-          }
-          const zLeft = getZ(x - 1, y);
-          if (zLeft > -9000 && zLeft < z) {
-            pushQuad(
-              px0, py0, zLeft, u0, v0,
-              px0, py0, z, u0, v0,
-              px0, py1, z, u0, v1,
-              px0, py1, zLeft, u0, v1,
-              -1, 0, 0
-            );
-          }
-          const zTop = getZ(x, y + 1);
-          if (zTop > -9000 && zTop < z) {
-            pushQuad(
-              px0, py1, z, u0, v1,
-              px1, py1, z, u1, v1,
-              px1, py1, zTop, u1, v1,
-              px0, py1, zTop, u0, v1,
-              0, 1, 0
-            );
-          }
-          const zBot = getZ(x, y - 1);
-          if (zBot > -9000 && zBot < z) {
-            pushQuad(
-              px0, py0, zBot, u0, v0,
-              px1, py0, zBot, u1, v0,
-              px1, py0, z, u1, v0,
-              px0, py0, z, u0, v0,
-              0, -1, 0
-            );
-          }
+        // 3D-откосы (стены углублений и боковины выступов) с градиентным AO
+        const zRight = getZ(x + 1, y);
+        if (zRight < z - 0.05) {
+          pushWallQuad(
+            px1, py0, z, u1, v0, aoOuter,
+            px1, py0, zRight, u1, v0, aoInner,
+            px1, py1, zRight, u1, v1, aoInner,
+            px1, py1, z, u1, v1, aoOuter,
+            1, 0, 0
+          );
+        }
+        const zLeft = getZ(x - 1, y);
+        if (zLeft < z - 0.05) {
+          pushWallQuad(
+            px0, py0, zLeft, u0, v0, aoInner,
+            px0, py0, z, u0, v0, aoOuter,
+            px0, py1, z, u0, v1, aoOuter,
+            px0, py1, zLeft, u0, v1, aoInner,
+            -1, 0, 0
+          );
+        }
+        const zTop = getZ(x, y + 1);
+        if (zTop < z - 0.05) {
+          pushWallQuad(
+            px0, py1, z, u0, v1, aoOuter,
+            px1, py1, z, u1, v1, aoOuter,
+            px1, py1, zTop, u1, v1, aoInner,
+            px0, py1, zTop, u0, v1, aoInner,
+            0, 1, 0
+          );
+        }
+        const zBot = getZ(x, y - 1);
+        if (zBot < z - 0.05) {
+          pushWallQuad(
+            px0, py0, zBot, u0, v0, aoInner,
+            px1, py0, zBot, u1, v0, aoInner,
+            px1, py0, z, u1, v0, aoOuter,
+            px0, py0, z, u0, v0, aoOuter,
+            0, -1, 0
+          );
         }
       }
     }
 
-    const geo = new THREE.BufferGeometry();
-    geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-    geo.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
-    geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+    const group = new THREE.Group();
 
-    const mat = new THREE.MeshStandardMaterial({
-      map: facadeTexture,
-      roughness: 0.78,
-      metalness: 0.04
-    });
+    if (wallBuf.pos.length > 0) {
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.Float32BufferAttribute(wallBuf.pos, 3));
+      geo.setAttribute('normal', new THREE.Float32BufferAttribute(wallBuf.norm, 3));
+      geo.setAttribute('uv', new THREE.Float32BufferAttribute(wallBuf.uv, 2));
+      geo.setAttribute('color', new THREE.Float32BufferAttribute(wallBuf.col, 3));
 
-    const mesh = new THREE.Mesh(geo, mat);
-    mesh.castShadow = castShadows;
-    mesh.receiveShadow = true;
-    return { mesh, quadCount: positions.length / 18 };
+      const mat = new THREE.MeshStandardMaterial({
+        map: facadeTexture,
+        vertexColors: true,
+        roughness: 0.84,
+        metalness: 0.03
+      });
+      const mesh = new THREE.Mesh(geo, mat);
+      mesh.castShadow = castShadows;
+      mesh.receiveShadow = true;
+      group.add(mesh);
+    }
+
+    if (glassBuf.pos.length > 0) {
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.Float32BufferAttribute(glassBuf.pos, 3));
+      geo.setAttribute('normal', new THREE.Float32BufferAttribute(glassBuf.norm, 3));
+      geo.setAttribute('uv', new THREE.Float32BufferAttribute(glassBuf.uv, 2));
+
+      const glassMat = new THREE.MeshStandardMaterial({
+        map: facadeTexture,
+        color: 0xc2d8ee,
+        roughness: 0.14,
+        metalness: 0.45
+      });
+      const mesh = new THREE.Mesh(geo, glassMat);
+      mesh.receiveShadow = true;
+      group.add(mesh);
+    }
+
+    return {
+      group,
+      quadCount: (wallBuf.pos.length + glassBuf.pos.length) / 18
+    };
   }
 
   /**
-   * Строит полное воксельное 3D-здание (THREE.Group с InstancedMesh и опциональным 2K-рельефом фасада).
+   * Строит полное 3D-здание (корпус из вокселей + крыша + боковые окна + объёмный фасад).
    */
   function buildVoxelBuildingGroup(grid, opts) {
     const W = grid.width;
     const H = grid.height;
-    const D = Math.max(4, opts.depth | 0);
+    const D = Math.max(6, opts.depth | 0);
     const roofType = opts.roofType || 'parapet';
     const addSideWindows = opts.sideWindows !== false;
     const castShadows = opts.castShadows !== false;
-    const recessDepth = opts.recessDepth !== undefined ? opts.recessDepth : 1;
+    const recessDepth = opts.recessDepth !== undefined ? opts.recessDepth : 3;
+    const archProtrusion = opts.archProtrusion !== undefined ? opts.archProtrusion : 2;
     const useUltraSharp = !!(opts.ultraSharp && opts.facadeTexture);
+
+    const safeRecess = Math.min(Math.max(0, Math.round(recessDepth)), Math.max(1, D - 4));
+    const safeProtrude = Math.min(Math.max(0, Math.round(archProtrusion)), 4);
 
     const roofExtra = (roofType === 'gable' || roofType === 'hip')
       ? Math.max(2, Math.floor(D * 0.45))
       : (roofType === 'parapet' ? 2 : 0);
     const totalH = H + roofExtra;
 
-    const volSize = W * totalH * D;
+    // Для чистого воксельного режима учитываем выступы вперёд (+safeProtrude)
+    const Dbuf = useUltraSharp ? D : D + safeProtrude;
+    const volSize = W * totalH * Dbuf;
     const volType = new Uint8Array(volSize);
     const volCol = new Uint8Array(volSize * 3);
 
-    const idx3 = (x, y, z) => (y * D + z) * W + x;
+    const idx3 = (x, y, z) => (y * Dbuf + z) * W + x;
     const setVox = (x, y, z, t, r, g, b) => {
-      if (x < 0 || x >= W || y < 0 || y >= totalH || z < 0 || z >= D) return;
+      if (x < 0 || x >= W || y < 0 || y >= totalH || z < 0 || z >= Dbuf) return;
       const i = idx3(x, y, z);
       volType[i] = t;
       volCol[i * 3] = clampByte(r);
@@ -195,7 +338,6 @@ window.VoxelApp = window.VoxelApp || {};
       b: clampByte(wc.b * 0.53 + 14)
     };
 
-    // Находим верхнюю непустую клетку каждого столбца и этажи с окнами
     const colTopY = new Int16Array(W).fill(-1);
     const windowRowCount = new Uint16Array(H);
     for (let gy = 0; gy < H; gy++) {
@@ -209,7 +351,12 @@ window.VoxelApp = window.VoxelApp || {};
       windowRowCount[y] = cnt;
     }
 
-    // Оптимизированное заполнение оболочки (пропускаем глубокую внутреннюю толщу)
+    const zOffMap = !useUltraSharp ? computeFacadeReliefMap(grid, safeRecess, safeProtrude) : null;
+
+    // В режиме ultraSharp воксельный корпус заканчивается до самой глубокой точки проёмов,
+    // чтобы не перекрывать глубокие 3D-окна на фасаде!
+    const frontStopZ = useUltraSharp ? Math.max(1, D - 1 - safeRecess - 1) : D - 2;
+
     for (let y = 0; y < H; y++) {
       const gy = H - 1 - y;
       for (let x = 0; x < W; x++) {
@@ -231,69 +378,79 @@ window.VoxelApp = window.VoxelApp || {};
 
         const fillAllZ = isEdgeX || isNearTop || hasEmptyNeighbor;
 
-        // В режиме ultraSharp передний рельеф рисуется 2K-мешем, поэтому воксельный корпус
-        // доходит до z = D - 2 (чтобы не было z-fighting с передней текстурой)
-        const maxWallZ = useUltraSharp ? Math.max(0, D - 2) : D - 2;
-
-        if (fillAllZ) {
-          for (let z = 0; z <= maxWallZ; z++) {
-            const noise = ((x * 17 + y * 31 + z * 13) % 7) - 3;
-            const isSideOrBack = (x === 0 || x === W - 1 || z === 0);
-            const r = isSideOrBack ? wc.r + noise : fr;
-            const g = isSideOrBack ? wc.g + noise : fg;
-            const b = isSideOrBack ? wc.b + noise : fb;
-            setVox(x, y, z, t === TYPE_ROOF ? TYPE_ROOF : TYPE_WALL, r, g, b);
+        if (useUltraSharp) {
+          // Корпус здания (бока, задняя стена, крыша). Боковые кромки доходят до z = D - 1,
+          // если сама клетка не является углублённым окном.
+          const edgeEndZ = (t === TYPE_WINDOW || t === TYPE_DOOR) ? frontStopZ : D - 1;
+          if (fillAllZ) {
+            for (let z = 0; z <= edgeEndZ; z++) {
+              const noise = ((x * 17 + y * 31 + z * 13) % 7) - 3;
+              const isSideOrBack = (x === 0 || x === W - 1 || z === 0);
+              const r = isSideOrBack ? wc.r + noise : fr;
+              const g = isSideOrBack ? wc.g + noise : fg;
+              const b = isSideOrBack ? wc.b + noise : fb;
+              setVox(x, y, z, t === TYPE_ROOF ? TYPE_ROOF : TYPE_WALL, r, g, b);
+            }
+          } else {
+            // Задняя стена + прикрытие сзади проёмов
+            const zSlots = [0, 1, frontStopZ];
+            for (let k = 0; k < zSlots.length; k++) {
+              const z = zSlots[k];
+              const noise = ((x * 17 + y * 31 + z * 13) % 7) - 3;
+              setVox(x, y, z, TYPE_WALL, wc.r + noise, wc.g + noise, wc.b + noise);
+            }
           }
         } else {
-          // Заполняем только заднюю стену (z = 0, 1) и прифасадный слой (z = D - 3, D - 2)
-          const zSlots = [0, 1, Math.max(0, D - 3), maxWallZ];
-          for (let k = 0; k < zSlots.length; k++) {
-            const z = zSlots[k];
-            const noise = ((x * 17 + y * 31 + z * 13) % 7) - 3;
-            const isBack = (z === 0);
-            const r = isBack ? wc.r + noise : fr;
-            const g = isBack ? wc.g + noise : fg;
-            const b = isBack ? wc.b + noise : fb;
-            setVox(x, y, z, t === TYPE_ROOF ? TYPE_ROOF : TYPE_WALL, r, g, b);
-          }
-        }
+          // Чистый воксельный режим с реальной глубиной проёмов (safeRecess) и выступами (safeProtrude)
+          const off = Math.round(zOffMap[y * W + x]);
+          const zFront = Math.max(2, Math.min(Dbuf - 1, D - 1 + off));
 
-        // Передний слой вокселей (только если НЕ включена 2K-проекция рельефа)
-        if (!useUltraSharp) {
-          const zGlass = recessDepth > 0 ? D - 2 : D - 1;
+          if (fillAllZ) {
+            for (let z = 0; z < zFront; z++) {
+              const noise = ((x * 17 + y * 31 + z * 13) % 7) - 3;
+              const isSideOrBack = (x === 0 || x === W - 1 || z === 0);
+              const r = isSideOrBack ? wc.r + noise : fr;
+              const g = isSideOrBack ? wc.g + noise : fg;
+              const b = isSideOrBack ? wc.b + noise : fb;
+              setVox(x, y, z, t === TYPE_ROOF ? TYPE_ROOF : TYPE_WALL, r, g, b);
+            }
+          } else {
+            // Оболочка сзади + глубина переднего рельефа (от zFront - safeRecess до zFront)
+            setVox(x, y, 0, TYPE_WALL, wc.r, wc.g, wc.b);
+            setVox(x, y, 1, TYPE_WALL, wc.r, wc.g, wc.b);
+            const zStart = Math.max(2, D - 1 - safeRecess - 1);
+            for (let z = zStart; z < zFront; z++) {
+              // Откосы чуть темнее для объёмности
+              const shade = 0.86;
+              setVox(x, y, z, TYPE_WALL, fr * shade, fg * shade, fb * shade);
+            }
+          }
+
           if (t === TYPE_WINDOW) {
             const gr = Math.round(fr * 0.45 + 28);
             const gg = Math.round(fg * 0.50 + 48);
             const gb = Math.round(fb * 0.55 + 74);
-            setVox(x, y, zGlass, TYPE_WINDOW, gr, gg, gb);
+            setVox(x, y, zFront, TYPE_WINDOW, gr, gg, gb);
           } else if (t === TYPE_DOOR) {
             const dr = Math.round(fr * 0.6 + 32);
             const dg = Math.round(fg * 0.5 + 20);
             const db = Math.round(fb * 0.45 + 12);
-            setVox(x, y, zGlass, TYPE_DOOR, dr, dg, db);
+            setVox(x, y, zFront, TYPE_DOOR, dr, dg, db);
           } else {
-            setVox(x, y, D - 1, t, fr, fg, fb);
-          }
-        } else {
-          // Если у клетки стена без углубления — доводим боковые/верхние грани до D - 1
-          if (isEdgeX || isNearTop || hasEmptyNeighbor) {
-            if (!(recessDepth > 0 && (t === TYPE_WINDOW || t === TYPE_DOOR))) {
-              const noise = ((x * 17 + y * 31) % 7) - 3;
-              setVox(x, y, D - 1, t, wc.r + noise, wc.g + noise, wc.b + noise);
-            }
+            setVox(x, y, zFront, t, fr, fg, fb);
           }
         }
       }
     }
 
     // Боковые и задние окна
-    if (addSideWindows && D >= 6 && W >= 8) {
-      const winStep = Math.max(4, Math.round(W / 7));
+    if (addSideWindows && D >= 8 && W >= 10) {
+      const winStep = Math.max(5, Math.round(W / 7));
       const winW = Math.max(1, Math.round(W / 24));
       for (let y = 2; y < H - 2; y++) {
         if (windowRowCount[y] < Math.max(2, W * 0.08)) continue;
 
-        for (let z = 2; z < D - 2; z++) {
+        for (let z = 2; z < D - safeRecess - 2; z++) {
           const mod = (z - 2) % winStep;
           if (mod < winW) {
             if (volType[idx3(0, y, z)] === TYPE_WALL && volType[idx3(1, y, z)] === TYPE_WALL) {
@@ -363,7 +520,7 @@ window.VoxelApp = window.VoxelApp || {};
     const glassColors = [];
 
     const isOpaque = (x, y, z) => {
-      if (x < 0 || x >= W || y < 0 || y >= totalH || z < 0 || z >= D) return false;
+      if (x < 0 || x >= W || y < 0 || y >= totalH || z < 0 || z >= Dbuf) return false;
       const t = volType[idx3(x, y, z)];
       return t !== TYPE_EMPTY && t !== TYPE_WINDOW;
     };
@@ -372,16 +529,13 @@ window.VoxelApp = window.VoxelApp || {};
     const offsetZ = -D * 0.5 + 0.5;
 
     for (let y = 0; y < totalH; y++) {
-      for (let z = 0; z < D; z++) {
-        // В режиме ultraSharp передняя плоскость полностью покрыта 2K-рельефом,
-        // поэтому пропускаем внутренние слои z = 2..D-3 (кроме боков и крыши)
+      for (let z = 0; z < Dbuf; z++) {
         for (let x = 0; x < W; x++) {
           const i = idx3(x, y, z);
           const t = volType[i];
           if (t === TYPE_EMPTY) continue;
 
-          // Пропускаем внутренние воксели, закрытые оболочкой
-          if (useUltraSharp && z >= 2 && z <= D - 3 && x >= 2 && x <= W - 3 && y < colTopY[x]) {
+          if (useUltraSharp && z >= 2 && z <= frontStopZ && x >= 2 && x <= W - 3 && y < colTopY[x]) {
             continue;
           }
 
@@ -440,8 +594,8 @@ window.VoxelApp = window.VoxelApp || {};
     if (glassPositions.length > 0) {
       const count = glassPositions.length / 3;
       const glassMat = new THREE.MeshStandardMaterial({
-        roughness: 0.16,
-        metalness: 0.38
+        roughness: 0.14,
+        metalness: 0.42
       });
       const mesh = new THREE.InstancedMesh(boxGeo.clone(), glassMat, count);
       mesh.receiveShadow = true;
@@ -460,10 +614,11 @@ window.VoxelApp = window.VoxelApp || {};
 
     let reliefQuads = 0;
     if (useUltraSharp) {
-      // Сдвигаем 2K-рельеф на +0.02 по Z, чтобы исключить z-fighting с крайними вокселями
-      const relief = buildUltraSharpFacadeMesh(grid, D, recessDepth, opts.facadeTexture, castShadows);
-      relief.mesh.position.z = 0.02;
-      group.add(relief.mesh);
+      const relief = buildUltraSharpFacadeMesh(
+        grid, D, safeRecess, safeProtrude, opts.facadeTexture, castShadows
+      );
+      relief.group.position.z = 0.02;
+      group.add(relief.group);
       reliefQuads = relief.quadCount;
     }
 
@@ -476,9 +631,6 @@ window.VoxelApp = window.VoxelApp || {};
     };
   }
 
-  /**
-   * Облегчённый 3D-блок для LOD 1 (среднее расстояние в районе).
-   */
   function buildMidLodMesh(dimensions, wallColor, facadeTexture) {
     const { w, h, d } = dimensions;
     const geo = new THREE.BoxGeometry(w, h, d);
@@ -499,9 +651,6 @@ window.VoxelApp = window.VoxelApp || {};
     return mesh;
   }
 
-  /**
-   * Сверхлёгкий цветной блок для LOD 2 (дальнее расстояние в районе).
-   */
   function buildFarLodMesh(dimensions, wallColor) {
     const { w, h, d } = dimensions;
     const geo = new THREE.BoxGeometry(w, h, d);
@@ -574,11 +723,12 @@ window.VoxelApp = window.VoxelApp || {};
       this.controls.minDistance = 12;
       this.controls.maxDistance = 900;
 
-      const hemi = new THREE.HemisphereLight(0xe4f1ff, 0x3b444f, 0.8);
+      const hemi = new THREE.HemisphereLight(0xe4f1ff, 0x3b444f, 0.72);
       this.scene.add(hemi);
 
-      const sun = new THREE.DirectionalLight(0xfff5e6, 1.12);
-      sun.position.set(140, 220, 160);
+      // Боковое солнце для выразительных теней от балконов, подоконников и оконных откосов
+      const sun = new THREE.DirectionalLight(0xfff4e0, 1.25);
+      sun.position.set(165, 190, 130);
       sun.castShadow = true;
       sun.shadow.mapSize.width = 2048;
       sun.shadow.mapSize.height = 2048;
@@ -593,8 +743,8 @@ window.VoxelApp = window.VoxelApp || {};
       sun.shadow.normalBias = 0.06;
       this.scene.add(sun);
 
-      const fill = new THREE.DirectionalLight(0x9bc4f2, 0.35);
-      fill.position.set(-120, 70, -100);
+      const fill = new THREE.DirectionalLight(0x8fbce8, 0.35);
+      fill.position.set(-130, 65, -90);
       this.scene.add(fill);
 
       const groundGeo = new THREE.PlaneGeometry(1200, 1200);
@@ -646,7 +796,7 @@ window.VoxelApp = window.VoxelApp || {};
       const { w, h, d } = this.lastSize;
       const maxDim = Math.max(w, h, d);
       this.controls.target.set(0, h * 0.48, 0);
-      this.camera.position.set(maxDim * 0.72, h * 0.62 + maxDim * 0.18, maxDim * 1.25);
+      this.camera.position.set(maxDim * 0.78, h * 0.60 + maxDim * 0.16, maxDim * 1.18);
       this.controls.update();
     }
 

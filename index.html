@@ -191,9 +191,15 @@
           <input id="ultraSharpCheck" type="checkbox" checked>
           <span>Ультра-чёткость (2K-фасад на 3D-рельефе)</span>
         </label>
-        <label class="check-ctrl">
-          <input id="recessCheck" type="checkbox" checked>
-          <span>Углублять окна и двери</span>
+        <label class="range-ctrl">
+          <span>Глубина проёмов (окна/двери)</span>
+          <span id="recessVal">4</span>
+          <input id="recessSlider" type="range" min="0" max="8" step="1" value="4">
+        </label>
+        <label class="range-ctrl">
+          <span>Выступ балконов и подоконников</span>
+          <span id="protrudeVal">2</span>
+          <input id="protrudeSlider" type="range" min="0" max="4" step="1" value="2">
         </label>
         <label class="check-ctrl">
           <input id="sideWindowsCheck" type="checkbox" checked>

@@ -52,7 +52,8 @@
     depth: 22,
     roofType: 'parapet',
     ultraSharp: true,
-    recessDepth: 1,
+    recessDepth: 4,
+    archProtrusion: 2,
     sideWindows: true,
     autoRotate: false,
     scene3d: null,
@@ -541,6 +542,7 @@
       roofType: state.roofType,
       sideWindows: state.sideWindows,
       recessDepth: state.recessDepth,
+      archProtrusion: state.archProtrusion,
       ultraSharp: state.ultraSharp,
       facadeTexture: facadeTex
     });
@@ -590,6 +592,7 @@
       roofType: state.roofType,
       sideWindows: state.sideWindows,
       recessDepth: state.recessDepth,
+      archProtrusion: state.archProtrusion,
       ultraSharp: state.ultraSharp,
       facadeCanvas: fc
     };
@@ -919,8 +922,15 @@
       rebuild3D(false);
     });
 
-    $('recessCheck').addEventListener('change', (e) => {
-      state.recessDepth = e.target.checked ? 1 : 0;
+    $('recessSlider').addEventListener('input', (e) => {
+      state.recessDepth = parseInt(e.target.value, 10);
+      $('recessVal').textContent = state.recessDepth;
+      rebuild3D(false);
+    });
+
+    $('protrudeSlider').addEventListener('input', (e) => {
+      state.archProtrusion = parseInt(e.target.value, 10);
+      $('protrudeVal').textContent = state.archProtrusion;
       rebuild3D(false);
     });
 
