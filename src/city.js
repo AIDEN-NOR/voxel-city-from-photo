@@ -236,7 +236,7 @@ window.VoxelApp = window.VoxelApp || {};
       };
 
       const facadeTex = makeTex(item.facadeCanvas);
-      const sideCanvas = ArchStyle.createSideWallCanvas(item.grid, style, detected.floors);
+      const sideCanvas = ArchStyle.createSideWallCanvas(item.grid, style, detected.floors, item.facadeCanvas);
       const backCanvas = item.facadeCanvas ? ArchStyle.createBackFacadeCanvas(item.facadeCanvas) : null;
       const roofCanvas = ArchStyle.createRoofCanvas(item.grid, style);
 
@@ -246,6 +246,7 @@ window.VoxelApp = window.VoxelApp || {};
 
       // Гарантируем реалистичную толщину корпуса в районе (не плоская доминошка)
       const styleDef = ArchStyle.getStyleDefaults(style);
+      const bodyForm = (item.bodyForm && item.bodyForm !== 'auto') ? item.bodyForm : detected.bodyForm;
       const effectiveDepth = Math.max(
         item.depth || 20,
         Math.round(item.grid.width * styleDef.depthRatio)
@@ -255,6 +256,7 @@ window.VoxelApp = window.VoxelApp || {};
         depth: effectiveDepth,
         roofType: item.roofType || styleDef.roofType,
         archStyle: style,
+        bodyForm,
         sideWindows: item.sideWindows,
         recessDepth: item.recessDepth !== undefined ? item.recessDepth : 4,
         archProtrusion: item.archProtrusion !== undefined ? item.archProtrusion : 2,

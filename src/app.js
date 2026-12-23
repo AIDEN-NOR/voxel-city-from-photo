@@ -51,6 +51,7 @@
 
     // Параметры шага 3
     archStyleMode: 'auto',
+    bodyFormMode: 'auto',
     depth: 54,
     roofType: 'parapet',
     ultraSharp: true,
@@ -541,9 +542,10 @@
       ? Discretize.createInpaintedFacadeCanvas(state.rectifiedCanvas, state.grid)
       : null;
 
-    // Типовое додумывание стиля (панелька / сталинка / кирпич / башня)
+    // Типовое додумывание стиля и формы корпуса (панелька / сталинка / небоскрёб)
     const detected = ArchStyle.detectArchStyle(state.grid);
     const activeStyle = state.archStyleMode === 'auto' ? detected.style : state.archStyleMode;
+    const activeForm = state.bodyFormMode === 'auto' ? detected.bodyForm : state.bodyFormMode;
     const styleDef = ArchStyle.getStyleDefaults(activeStyle);
 
     const makeTex = (cv) => {
@@ -555,7 +557,9 @@
     };
 
     const facadeTex = state.ultraSharp ? makeTex(state.cleanedFacadeCanvas) : null;
-    const sideTex = state.ultraSharp ? makeTex(ArchStyle.createSideWallCanvas(state.grid, activeStyle, detected.floors)) : null;
+    const sideTex = state.ultraSharp
+      ? makeTex(ArchStyle.createSideWallCanvas(state.grid, activeStyle, detected.floors, state.cleanedFacadeCanvas))
+      : null;
     const backTex = (state.ultraSharp && state.cleanedFacadeCanvas)
       ? makeTex(ArchStyle.createBackFacadeCanvas(state.cleanedFacadeCanvas))
       : null;
@@ -564,6 +568,7 @@
       depth: state.depth,
       roofType: state.roofType,
       archStyle: activeStyle,
+      bodyForm: activeForm,
       sideWindows: state.sideWindows,
       recessDepth: state.recessDepth,
       archProtrusion: state.archProtrusion,
@@ -627,6 +632,7 @@
       depth: state.depth,
       roofType: state.roofType,
       archStyle: state.archStyleMode,
+      bodyForm: state.bodyFormMode,
       sideWindows: state.sideWindows,
       recessDepth: state.recessDepth,
       archProtrusion: state.archProtrusion,
@@ -1036,6 +1042,11 @@
           $('depthVal').textContent = recD;
         }
       }
+      rebuild3D(false);
+    });
+
+    $('bodyFormSelect').addEventListener('change', (e) => {
+      state.bodyFormMode = e.target.value;
       rebuild3D(false);
     });
 
