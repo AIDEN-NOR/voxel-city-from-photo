@@ -2,7 +2,7 @@
   'use strict';
 
   const $ = (id) => document.getElementById(id);
-  const { Homography, Discretize, Voxel3D, Demo } = ns;
+  const { Homography, Discretize, Voxel3D, City, Demo } = ns;
 
   const CORNER_COLORS = ['#ef4444', '#f59e0b', '#10b981', '#3b82f6'];
   const TYPE_OVERLAY_COLORS = {
@@ -14,21 +14,25 @@
   };
 
   const state = {
-    step: 'corners', // 'corners' | 'grid' | 'view3d'
+    step: 'corners', // 'corners' | 'grid' | 'view3d' | 'city'
     srcCanvas: null,
     srcImageData: null,
     srcW: 0,
     srcH: 0,
-    corners: [], // 4 точки в координатах исходного фото [{x, y}]
+    srcName: 'Тестовое здание',
+    corners: [],
     aspect: 0.78,
 
     // Параметры шага 2
-    resolution: 48,
-    winSens: 26,
+    resolution: 80,
+    sharpness: 0.9,
+    winSens: 28,
     shadowComp: 0.75,
+    cleanNoise: true,
+    ignoreFoliage: true,
     cutSky: true,
     skyTol: 42,
-    quantize: true,
+    quantize: false,
     brushType: 0,
     brushSize: 1,
     showPhotoUnderlay: false,
@@ -42,12 +46,22 @@
     overrideH: 0,
 
     // Параметры шага 3
-    depth: 12,
+    depth: 16,
     roofType: 'parapet',
+    hdOverlay: false,
+    recessDepth: 1,
     sideWindows: true,
     autoRotate: false,
     scene3d: null,
     cameraInitialized: false,
+
+    // Параметры шага 4 (Район / Город)
+    library: [], // [{ id, name, thumbUrl, grid, depth, roofType, sideWindows, facadeCanvas }]
+    cityBlocks: 5,
+    citySeed: 101,
+    cityLodPreset: 'balanced',
+    cityScene: null,
+    cityCameraInitialized: false,
 
     // Интерактив
     draggingCorner: -1,
@@ -57,10 +71,22 @@
     paintErase: false
   };
 
+  function getDiscretizeOpts() {
+    return {
+      sharpness: state.sharpness,
+      winSens: state.winSens,
+      shadowComp: state.shadowComp,
+      cleanNoise: state.cleanNoise,
+      ignoreFoliage: state.ignoreFoliage,
+      cutSky: state.cutSky,
+      skyTol: state.skyTol,
+      quantize: state.quantize
+    };
+  }
+
   // --- Загрузка исходного изображения ---
-  function loadSourceImage(imgOrCanvas, customCorners) {
-    // Ограничиваем рабочую копию фото по длинной стороне до 1600px для скорости
-    const maxDim = 1600;
+  function loadSourceImage(imgOrCanvas, customCorners, name) {
+    const maxDim = 1800;
     const iw = imgOrCanvas.width;
     const ih = imgOrCanvas.height;
     const scale = Math.min(1, maxDim / Math.max(iw, ih));
@@ -77,6 +103,7 @@
     state.srcImageData = ctx.getImageData(0, 0, sw, sh);
     state.srcW = sw;
     state.srcH = sh;
+    state.srcName = name || 'Здание';
 
     if (customCorners && customCorners.length === 4) {
       state.corners = customCorners.map(p => ({ x: p.x * scale, y: p.y * scale }));
@@ -92,9 +119,13 @@
 
     if (state.step === 'grid') {
       recomputeGrid();
+      renderGridCanvas();
     } else if (state.step === 'view3d') {
       recomputeGrid();
       rebuild3D(true);
+    } else if (state.step === 'city') {
+      recomputeGrid();
+      rebuildCity(false);
     }
   }
 
@@ -140,10 +171,16 @@
       rebuild3D(!state.cameraInitialized);
       state.cameraInitialized = true;
       setTimeout(() => state.scene3d && state.scene3d.resize(), 0);
+    } else if (nextStep === 'city') {
+      recomputeGrid();
+      rebuildCity(!state.cityCameraInitialized);
+      state.cityCameraInitialized = true;
+      renderLibraryList();
+      setTimeout(() => state.cityScene && state.cityScene.resize(), 0);
     }
   }
 
-  // --- Шаг 1: Отрисовка фото, 4 углов, перспективной сетки и лупы ---
+  // --- Шаг 1: Фото, 4 угла, перспективная сетка и лупа ---
   function renderPhotoCanvas() {
     const cv = $('photoCanvas');
     const dpr = window.devicePixelRatio || 1;
@@ -172,7 +209,6 @@
     const toScreen = (p) => ({ x: ox + p.x * scale, y: oy + p.y * scale });
     const pts = state.corners.map(toScreen);
 
-    // Затемнение области вне выбранного фасада
     ctx.save();
     ctx.fillStyle = 'rgba(0, 0, 0, 0.36)';
     ctx.beginPath();
@@ -185,7 +221,6 @@
     ctx.fill('evenodd');
     ctx.restore();
 
-    // Перспективная сетка 6x6 внутри 4 углов (для точного выравнивания по окнам)
     const unitPts = [{ x: 0, y: 0 }, { x: 1, y: 0 }, { x: 1, y: 1 }, { x: 0, y: 1 }];
     const H = Homography.computeHomography(unitPts, pts);
     if (H) {
@@ -206,7 +241,6 @@
       ctx.restore();
     }
 
-    // Контур четырёхугольника
     ctx.save();
     ctx.strokeStyle = '#ffffff';
     ctx.lineWidth = 2;
@@ -217,7 +251,6 @@
     ctx.stroke();
     ctx.restore();
 
-    // Маркеры углов
     pts.forEach((p, idx) => {
       ctx.save();
       ctx.beginPath();
@@ -236,7 +269,6 @@
       ctx.restore();
     });
 
-    // Лупа при перетаскивании угла
     if (state.draggingCorner >= 0) {
       const cp = state.corners[state.draggingCorner];
       const r = 56;
@@ -256,7 +288,6 @@
         cp.x - srcBox / 2, cp.y - srcBox / 2, srcBox, srcBox,
         lx - r, ly - r, r * 2, r * 2
       );
-      // Перекрестие
       ctx.strokeStyle = CORNER_COLORS[state.draggingCorner];
       ctx.lineWidth = 1.5;
       ctx.beginPath();
@@ -288,7 +319,7 @@
     prev.getContext('2d').putImageData(res.imageData, 0, 0);
   }
 
-  // --- Шаг 2: Дискретизация и отрисовка сетки ---
+  // --- Шаг 2: Дискретизация ---
   function computeGridDims() {
     const N = state.resolution;
     if (state.aspect >= 1) {
@@ -301,9 +332,8 @@
     if (!state.srcImageData) return;
     const { w: gw, h: gh } = computeGridDims();
 
-    // Рабочее выпрямленное изображение (в 4 раза детальнее сетки для чистого усреднения)
-    const rw = Math.min(480, gw * 4);
-    const rh = Math.min(480, gh * 4);
+    const rw = Math.min(640, Math.max(320, gw * 4));
+    const rh = Math.min(640, Math.max(320, gh * 4));
     const rectRes = Homography.rectifyImage(state.srcImageData, state.corners, rw, rh);
     if (!rectRes) return;
 
@@ -324,13 +354,7 @@
       state.rectifiedImageData,
       gw,
       gh,
-      {
-        winSens: state.winSens,
-        shadowComp: state.shadowComp,
-        cutSky: state.cutSky,
-        skyTol: state.skyTol,
-        quantize: state.quantize
-      },
+      getDiscretizeOpts(),
       state.manualOverrides
     );
 
@@ -364,7 +388,7 @@
     if (!state.grid) return;
     const { width: gw, height: gh, types, colors } = state.grid;
 
-    const pad = 24;
+    const pad = 20;
     const cell = Math.max(2, Math.floor(Math.min((cw - pad * 2) / gw, (ch - pad * 2) / gh)));
     const dw = gw * cell;
     const dh = gh * cell;
@@ -372,7 +396,6 @@
     const oy = Math.floor((ch - dh) * 0.5);
     state.gridViewport = { x: ox, y: oy, cell, w: dw, h: dh };
 
-    // Шахматный фон для пустых клеток
     ctx.fillStyle = '#2b333d';
     ctx.fillRect(ox, oy, dw, dh);
     ctx.fillStyle = '#36404d';
@@ -416,7 +439,6 @@
       }
     }
 
-    // Сетка линий, если клетки достаточно крупные
     if (cell >= 6) {
       ctx.strokeStyle = 'rgba(255, 255, 255, 0.12)';
       ctx.lineWidth = 1;
@@ -467,13 +489,7 @@
         state.rectifiedImageData,
         gw,
         gh,
-        {
-          winSens: state.winSens,
-          shadowComp: state.shadowComp,
-          cutSky: state.cutSky,
-          skyTol: state.skyTol,
-          quantize: state.quantize
-        },
+        getDiscretizeOpts(),
         state.manualOverrides
       );
       updateGridStats();
@@ -481,16 +497,27 @@
     }
   }
 
-  // --- Шаг 3: Построение 3D ---
+  // --- Шаг 3: 3D-здание ---
   function rebuild3D(resetCam) {
     if (!state.grid) return;
     if (!state.scene3d) {
       state.scene3d = new Voxel3D.VoxelScene($('threeContainer'));
     }
+
+    let facadeTex = null;
+    if (state.hdOverlay && state.rectifiedCanvas && window.THREE) {
+      facadeTex = new THREE.CanvasTexture(state.rectifiedCanvas);
+      facadeTex.encoding = THREE.sRGBEncoding;
+      facadeTex.anisotropy = 4;
+    }
+
     const res = state.scene3d.buildBuilding(state.grid, {
       depth: state.depth,
       roofType: state.roofType,
-      sideWindows: state.sideWindows
+      sideWindows: state.sideWindows,
+      recessDepth: state.recessDepth,
+      hdOverlay: state.hdOverlay,
+      facadeTexture: facadeTex
     });
 
     const errEl = $('threeError');
@@ -507,6 +534,92 @@
       `Габариты 3D: <strong>${res.dimensions.w} × ${res.dimensions.h} × ${res.dimensions.d}</strong> вокселей<br>` +
       `Поверхностных вокселей: <strong>${res.solidCount + res.glassCount}</strong> ` +
       `(стены/крыша: ${res.solidCount}, стекло: ${res.glassCount})`;
+  }
+
+  // --- Шаг 4: Библиотека зданий и Район с LOD ---
+  function snapshotCurrentBuilding() {
+    if (!state.grid) recomputeGrid();
+    if (!state.grid) return null;
+
+    // Клонируем сетку и canvas фасада, чтобы дальнейшие правки не меняли сохранённое здание
+    const fc = document.createElement('canvas');
+    fc.width = state.rectifiedCanvas.width;
+    fc.height = state.rectifiedCanvas.height;
+    fc.getContext('2d').drawImage(state.rectifiedCanvas, 0, 0);
+
+    return {
+      id: 'b_' + Date.now() + '_' + Math.floor(Math.random() * 1000),
+      name: state.srcName + ` (${state.grid.width}×${state.grid.height})`,
+      thumbUrl: fc.toDataURL('image/jpeg', 0.7),
+      grid: {
+        width: state.grid.width,
+        height: state.grid.height,
+        types: new Uint8Array(state.grid.types),
+        colors: new Uint8Array(state.grid.colors),
+        wallColor: { ...state.grid.wallColor }
+      },
+      depth: state.depth,
+      roofType: state.roofType,
+      sideWindows: state.sideWindows,
+      facadeCanvas: fc
+    };
+  }
+
+  function renderLibraryList() {
+    const list = $('libraryList');
+    $('libCount').textContent = state.library.length;
+    if (state.library.length === 0) {
+      list.innerHTML = '<div class="muted">Пока пусто — район строится из текущего здания.</div>';
+      return;
+    }
+    list.innerHTML = '';
+    state.library.forEach((item, idx) => {
+      const el = document.createElement('div');
+      el.className = 'lib-item';
+      el.innerHTML =
+        `<img class="lib-thumb" src="${item.thumbUrl}" alt="">` +
+        `<div class="lib-meta"><strong>${item.name}</strong><span>глубина ${item.depth}, крыша: ${item.roofType}</span></div>` +
+        `<button class="lib-del" title="Удалить из района" data-idx="${idx}">×</button>`;
+      list.appendChild(el);
+    });
+    list.querySelectorAll('.lib-del').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const i = parseInt(btn.dataset.idx, 10);
+        state.library.splice(i, 1);
+        renderLibraryList();
+        if (state.step === 'city') rebuildCity(false);
+      });
+    });
+  }
+
+  function rebuildCity(resetCam) {
+    if (!state.cityScene) {
+      state.cityScene = new City.CityScene($('cityContainer'));
+      state.cityScene.onLodStats = (st) => {
+        $('cityLodHud').textContent =
+          `Домов: ${st.total} | Вблизи (воксели): ${st.lod0} · Средне (фасад-блок): ${st.lod1} · Вдали (пятна): ${st.lod2}`;
+      };
+    }
+
+    const items = state.library.length > 0 ? state.library : [snapshotCurrentBuilding()].filter(Boolean);
+    state.cityScene.setLodPreset(state.cityLodPreset);
+    const res = state.cityScene.buildDistrict(items, {
+      blocks: state.cityBlocks,
+      seed: state.citySeed
+    });
+
+    const errEl = $('cityError');
+    if (!res.ok) {
+      errEl.textContent = res.error;
+      errEl.classList.remove('hidden');
+      return;
+    }
+    errEl.classList.add('hidden');
+    if (resetCam) state.cityScene.resetCamera(state.cityBlocks);
+
+    $('cityStats').innerHTML =
+      `Кварталов: <strong>${res.blocks} × ${res.blocks}</strong> · Зданий: <strong>${res.buildingCount}</strong><br>` +
+      `Уникальных прототипов: <strong>${items.length}</strong>`;
   }
 
   // --- Экспорт JSON ---
@@ -533,8 +646,9 @@
     }
 
     return {
-      version: 1,
+      version: 2,
       format: 'voxel-building-facade',
+      name: state.srcName,
       width,
       height,
       depth: state.depth,
@@ -548,7 +662,6 @@
 
   // --- События UI ---
   function bindEvents() {
-    // Навигация по шагам
     document.querySelectorAll('.step-btn').forEach(btn => {
       btn.addEventListener('click', () => setStep(btn.dataset.step));
     });
@@ -556,14 +669,14 @@
       btn.addEventListener('click', () => setStep(btn.dataset.goto));
     });
 
-    // Загрузка файла и drag & drop
     const handleFile = (file) => {
       if (!file || !file.type.startsWith('image/')) return;
+      const baseName = file.name.replace(/\.[^.]+$/, '');
       const reader = new FileReader();
       reader.onload = () => {
         const img = new Image();
         img.onload = () => {
-          loadSourceImage(img);
+          loadSourceImage(img, null, baseName);
           setStep('corners');
         };
         img.src = reader.result;
@@ -587,11 +700,11 @@
 
     $('demoBtn').addEventListener('click', () => {
       const demo = Demo.createDemoPhoto();
-      loadSourceImage(demo.canvas, demo.suggestedCorners);
+      loadSourceImage(demo.canvas, demo.suggestedCorners, 'Тестовое здание');
       setStep('corners');
     });
 
-    // Перетаскивание 4 углов на photoCanvas
+    // Шаг 1
     const photoCv = $('photoCanvas');
     photoCv.addEventListener('pointerdown', (e) => {
       const rect = photoCv.getBoundingClientRect();
@@ -656,50 +769,62 @@
       updateRectifiedPreview();
     });
 
-    // Контролы шага 2 (сетка)
+    // Шаг 2
+    const refreshGrid = () => { recomputeGrid(); renderGridCanvas(); };
+
     $('resSlider').addEventListener('input', (e) => {
       state.resolution = parseInt(e.target.value, 10);
       $('resVal').textContent = state.resolution;
-      recomputeGrid();
-      renderGridCanvas();
+      refreshGrid();
+    });
+
+    $('sharpSlider').addEventListener('input', (e) => {
+      const pct = parseInt(e.target.value, 10);
+      state.sharpness = pct / 100;
+      $('sharpVal').textContent = pct + '%';
+      refreshGrid();
     });
 
     $('winSensSlider').addEventListener('input', (e) => {
       state.winSens = parseInt(e.target.value, 10);
       $('winSensVal').textContent = state.winSens;
-      recomputeGrid();
-      renderGridCanvas();
+      refreshGrid();
     });
 
     $('shadowCompSlider').addEventListener('input', (e) => {
       const pct = parseInt(e.target.value, 10);
       state.shadowComp = pct / 100;
       $('shadowCompVal').textContent = pct + '%';
-      recomputeGrid();
-      renderGridCanvas();
+      refreshGrid();
+    });
+
+    $('cleanNoiseCheck').addEventListener('change', (e) => {
+      state.cleanNoise = e.target.checked;
+      refreshGrid();
+    });
+
+    $('ignoreFoliageCheck').addEventListener('change', (e) => {
+      state.ignoreFoliage = e.target.checked;
+      refreshGrid();
     });
 
     $('cutSkyCheck').addEventListener('change', (e) => {
       state.cutSky = e.target.checked;
       $('skyTolWrap').classList.toggle('hidden', !state.cutSky);
-      recomputeGrid();
-      renderGridCanvas();
+      refreshGrid();
     });
 
     $('skyTolSlider').addEventListener('input', (e) => {
       state.skyTol = parseInt(e.target.value, 10);
       $('skyTolVal').textContent = state.skyTol;
-      recomputeGrid();
-      renderGridCanvas();
+      refreshGrid();
     });
 
     $('quantizeCheck').addEventListener('change', (e) => {
       state.quantize = e.target.checked;
-      recomputeGrid();
-      renderGridCanvas();
+      refreshGrid();
     });
 
-    // Кисть
     document.querySelectorAll('.brush-btn').forEach(btn => {
       btn.addEventListener('click', () => {
         state.brushType = parseInt(btn.dataset.brush, 10);
@@ -723,8 +848,7 @@
 
     $('clearEditsBtn').addEventListener('click', () => {
       if (state.manualOverrides) state.manualOverrides.fill(-1);
-      recomputeGrid();
-      renderGridCanvas();
+      refreshGrid();
     });
 
     const gridCv = $('gridCanvas');
@@ -743,7 +867,7 @@
     gridCv.addEventListener('pointerup', stopPaint);
     gridCv.addEventListener('pointercancel', stopPaint);
 
-    // Контролы шага 3 (3D)
+    // Шаг 3
     $('depthSlider').addEventListener('input', (e) => {
       state.depth = parseInt(e.target.value, 10);
       $('depthVal').textContent = state.depth;
@@ -752,6 +876,16 @@
 
     $('roofTypeSelect').addEventListener('change', (e) => {
       state.roofType = e.target.value;
+      rebuild3D(false);
+    });
+
+    $('hdOverlayCheck').addEventListener('change', (e) => {
+      state.hdOverlay = e.target.checked;
+      rebuild3D(false);
+    });
+
+    $('recessCheck').addEventListener('change', (e) => {
+      state.recessDepth = e.target.checked ? 1 : 0;
       rebuild3D(false);
     });
 
@@ -767,6 +901,37 @@
 
     $('resetCamBtn').addEventListener('click', () => {
       if (state.scene3d) state.scene3d.resetCamera();
+    });
+
+    $('addToDistrictBtn').addEventListener('click', () => {
+      const snap = snapshotCurrentBuilding();
+      if (!snap) return;
+      state.library.push(snap);
+      renderLibraryList();
+      const btn = $('addToDistrictBtn');
+      const prev = btn.textContent;
+      btn.textContent = `Добавлено (в библиотеке: ${state.library.length})`;
+      setTimeout(() => { btn.textContent = prev; }, 1600);
+    });
+
+    // Шаг 4: Район
+    $('cityBlocksSelect').addEventListener('change', (e) => {
+      state.cityBlocks = parseInt(e.target.value, 10);
+      rebuildCity(true);
+    });
+
+    $('cityLodPreset').addEventListener('change', (e) => {
+      state.cityLodPreset = e.target.value;
+      if (state.cityScene) state.cityScene.setLodPreset(state.cityLodPreset);
+    });
+
+    $('regenCityBtn').addEventListener('click', () => {
+      state.citySeed = Math.floor(Math.random() * 100000);
+      rebuildCity(false);
+    });
+
+    $('resetCityCamBtn').addEventListener('click', () => {
+      if (state.cityScene) state.cityScene.resetCamera(state.cityBlocks);
     });
 
     // Экспорт
@@ -798,11 +963,12 @@
       if (state.step === 'corners') renderPhotoCanvas();
       else if (state.step === 'grid') renderGridCanvas();
       else if (state.step === 'view3d' && state.scene3d) state.scene3d.resize();
+      else if (state.step === 'city' && state.cityScene) state.cityScene.resize();
     });
   }
 
   // --- Старт ---
   bindEvents();
   const demo = Demo.createDemoPhoto();
-  loadSourceImage(demo.canvas, demo.suggestedCorners);
+  loadSourceImage(demo.canvas, demo.suggestedCorners, 'Тестовое здание');
 })(window.VoxelApp);

@@ -3,19 +3,20 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Фото → Воксельное здание (Этап 1)</title>
+  <title>Фото → Воксельный город (Этап 2: Чёткость + Район с LOD)</title>
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
   <header class="topbar">
     <div class="brand">
       <h1>Фото → Воксельный город</h1>
-      <span class="badge">Этап 1 · Реконструкция здания</span>
+      <span class="badge">Этап 2 · Чёткость + Район LOD</span>
     </div>
     <nav class="steps" aria-label="Этапы обработки">
       <button class="step-btn active" data-step="corners">1. Фото и 4 угла</button>
       <button class="step-btn" data-step="grid">2. Сетка и маска</button>
       <button class="step-btn" data-step="view3d">3. 3D-здание</button>
+      <button class="step-btn" data-step="city">4. Район (LOD)</button>
     </nav>
     <div class="top-actions">
       <label class="btn primary">
@@ -75,13 +76,25 @@
         </div>
       </div>
 
-      <!-- Шаг 3: 3D-сцена -->
+      <!-- Шаг 3: 3D-сцена одного здания -->
       <div id="view-view3d" class="stage-view">
         <div class="canvas-wrap view3d-wrap">
           <div id="threeContainer"></div>
           <div id="threeError" class="three-error hidden"></div>
           <div class="stage-hint">
             ЛКМ — вращение, ПКМ — сдвиг, колесо мыши — масштаб.
+          </div>
+        </div>
+      </div>
+
+      <!-- Шаг 4: Район / Город с LOD -->
+      <div id="view-city" class="stage-view">
+        <div class="canvas-wrap view3d-wrap">
+          <div id="cityContainer"></div>
+          <div id="cityError" class="three-error hidden"></div>
+          <div class="lod-hud" id="cityLodHud">LOD: загрузка района…</div>
+          <div class="stage-hint">
+            Отдаляйте и приближайте камеру колесом мыши: вблизи — полные воксели, на средней дистанции — блоки с текстурой фасада, вдали — цветные квартальные силуэты.
           </div>
         </div>
       </div>
@@ -99,8 +112,8 @@
         </div>
         <label class="range-ctrl">
           <span>Пропорции фасада (Ш / В)</span>
-          <span id="aspectVal">0.75</span>
-          <input id="aspectSlider" type="range" min="0.3" max="2.5" step="0.02" value="0.75">
+          <span id="aspectVal">0.78</span>
+          <input id="aspectSlider" type="range" min="0.3" max="2.5" step="0.02" value="0.78">
         </label>
         <div class="mini-preview-box">
           <div class="mini-title">Выпрямленный фасад (превью)</div>
@@ -111,21 +124,34 @@
 
       <!-- Блок для шага 2 -->
       <div class="ctrl-section hidden" data-for="grid">
-        <h2>Дискретизация фасада</h2>
+        <h2>Дискретизация и чёткость</h2>
         <label class="range-ctrl">
           <span>Разрешение (длинная сторона)</span>
-          <span id="resVal">48</span>
-          <input id="resSlider" type="range" min="16" max="96" step="2" value="48">
+          <span id="resVal">80</span>
+          <input id="resSlider" type="range" min="24" max="160" step="4" value="80">
+        </label>
+        <label class="range-ctrl">
+          <span>Резкость фасада</span>
+          <span id="sharpVal">90%</span>
+          <input id="sharpSlider" type="range" min="0" max="180" step="10" value="90">
         </label>
         <label class="range-ctrl">
           <span>Чувствительность окон</span>
-          <span id="winSensVal">26</span>
-          <input id="winSensSlider" type="range" min="8" max="65" step="1" value="26">
+          <span id="winSensVal">28</span>
+          <input id="winSensSlider" type="range" min="8" max="65" step="1" value="28">
         </label>
         <label class="range-ctrl">
           <span>Компенсация теней</span>
           <span id="shadowCompVal">75%</span>
           <input id="shadowCompSlider" type="range" min="0" max="100" step="5" value="75">
+        </label>
+        <label class="check-ctrl">
+          <input id="cleanNoiseCheck" type="checkbox" checked>
+          <span>Убирать мелкий шум окон</span>
+        </label>
+        <label class="check-ctrl">
+          <input id="ignoreFoliageCheck" type="checkbox" checked>
+          <span>Не вырезать зелень (деревья) в окна</span>
         </label>
         <label class="check-ctrl">
           <input id="cutSkyCheck" type="checkbox" checked>
@@ -137,8 +163,8 @@
           <input id="skyTolSlider" type="range" min="15" max="110" step="1" value="42">
         </label>
         <label class="check-ctrl">
-          <input id="quantizeCheck" type="checkbox" checked>
-          <span>Смягчить палитру (воксельный вид)</span>
+          <input id="quantizeCheck" type="checkbox">
+          <span>Квантизовать цвета (грубее палитра)</span>
         </label>
         <div class="stats-box" id="gridStats"></div>
         <button class="btn primary full next-step-btn" data-goto="view3d">Построить 3D-здание →</button>
@@ -149,8 +175,8 @@
         <h2>Параметры 3D-здания</h2>
         <label class="range-ctrl">
           <span>Глубина здания (воксели)</span>
-          <span id="depthVal">12</span>
-          <input id="depthSlider" type="range" min="4" max="32" step="1" value="12">
+          <span id="depthVal">16</span>
+          <input id="depthSlider" type="range" min="6" max="40" step="1" value="16">
         </label>
         <label class="select-ctrl">
           <span>Тип крыши</span>
@@ -160,6 +186,14 @@
             <option value="gable">Двускатная</option>
             <option value="hip">Вальмовая</option>
           </select>
+        </label>
+        <label class="check-ctrl">
+          <input id="hdOverlayCheck" type="checkbox">
+          <span>HD-текстура фасада поверх вокселей</span>
+        </label>
+        <label class="check-ctrl">
+          <input id="recessCheck" type="checkbox" checked>
+          <span>Углублять окна и двери</span>
         </label>
         <label class="check-ctrl">
           <input id="sideWindowsCheck" type="checkbox" checked>
@@ -173,6 +207,39 @@
           <button id="resetCamBtn" class="btn">Сбросить камеру</button>
         </div>
         <div class="stats-box" id="voxelStats"></div>
+        <button id="addToDistrictBtn" class="btn primary full">+ Добавить в библиотеку района</button>
+        <button class="btn full next-step-btn" data-goto="city">Открыть район (LOD) →</button>
+      </div>
+
+      <!-- Блок для шага 4: Район -->
+      <div class="ctrl-section hidden" data-for="city">
+        <h2>Район и уровни LOD</h2>
+        <label class="select-ctrl">
+          <span>Размер района (кварталы)</span>
+          <select id="cityBlocksSelect">
+            <option value="3">3 × 3 квартала (малый)</option>
+            <option value="5" selected>5 × 5 кварталов (средний)</option>
+            <option value="8">8 × 8 кварталов (большой)</option>
+            <option value="10">10 × 10 кварталов (мегарайон)</option>
+          </select>
+        </label>
+        <label class="select-ctrl">
+          <span>Порог переключения LOD</span>
+          <select id="cityLodPreset">
+            <option value="near">Максимум деталей (воксели дальше)</option>
+            <option value="balanced" selected>Сбалансированный</option>
+            <option value="far">Быстрый (раньше упрощает)</option>
+          </select>
+        </label>
+        <div class="btn-row">
+          <button id="regenCityBtn" class="btn">Новая планировка</button>
+          <button id="resetCityCamBtn" class="btn">Сбросить вид</button>
+        </div>
+        <div class="stats-box" id="cityStats"></div>
+
+        <h3 class="subhead">Библиотека зданий (<span id="libCount">0</span>)</h3>
+        <p class="muted">Загружайте разные фото и нажимайте «+ Добавить в библиотеку района», чтобы наполнить улицы разными домами.</p>
+        <div id="libraryList" class="library-list"></div>
       </div>
 
       <!-- Общий блок экспорта -->
@@ -187,13 +254,14 @@
     </aside>
   </main>
 
-  <!-- Three.js UMD (работает и по file://, и через локальный сервер) -->
+  <!-- Three.js UMD -->
   <script src="https://cdn.jsdelivr.net/npm/three@0.147.0/build/three.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/three@0.147.0/examples/js/controls/OrbitControls.js"></script>
 
   <script src="src/homography.js"></script>
   <script src="src/discretize.js"></script>
   <script src="src/voxel3d.js"></script>
+  <script src="src/city.js"></script>
   <script src="src/demo.js"></script>
   <script src="src/app.js"></script>
 </body>

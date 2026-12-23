@@ -399,4 +399,81 @@ body {
   border-top: 1px solid var(--line);
 }
 
+.lod-hud {
+  position: absolute;
+  top: 12px;
+  left: 12px;
+  pointer-events: none;
+  background: rgba(12, 18, 26, 0.78);
+  color: #f1f5f9;
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+  padding: 6px 10px;
+  border-radius: 6px;
+  backdrop-filter: blur(4px);
+}
+
+.subhead {
+  font-size: 13.5px;
+  font-weight: 650;
+  margin: 12px 0 4px;
+}
+
+.library-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 210px;
+  overflow-y: auto;
+}
+
+.lib-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  font-size: 12.5px;
+}
+
+.lib-thumb {
+  width: 34px;
+  height: 34px;
+  object-fit: cover;
+  border-radius: 4px;
+  background: var(--stage);
+  flex-shrink: 0;
+}
+
+.lib-meta {
+  flex: 1;
+  min-width: 0;
+}
+.lib-meta strong {
+  display: block;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.lib-meta span {
+  color: var(--muted);
+  font-size: 11.5px;
+}
+
+.lib-del {
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  font-size: 16px;
+  padding: 2px 6px;
+  border-radius: 4px;
+}
+.lib-del:hover {
+  color: #ef4444;
+  background: rgba(239, 68, 68, 0.12);
+}
+
 .hidden { display: none !important; }

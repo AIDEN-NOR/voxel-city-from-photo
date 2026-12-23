@@ -11,6 +11,10 @@ window.VoxelApp = window.VoxelApp || {};
   const TYPE_DOOR = 3;
   const TYPE_ROOF = 4;
 
+  function clampByte(v) {
+    return v < 0 ? 0 : (v > 255 ? 255 : Math.round(v));
+  }
+
   function luma(r, g, b) {
     return 0.299 * r + 0.587 * g + 0.114 * b;
   }
@@ -21,8 +25,42 @@ window.VoxelApp = window.VoxelApp || {};
   }
 
   /**
-   * Вычисляет локальную среднюю яркость (разделимое размытие) только по непустым клеткам,
-   * чтобы тень от соседнего дома не превращала полфасада в окна.
+   * Применяет Unsharp Mask (повышение локальной резкости) к выпрямленному ImageData
+   * перед дискретизацией, чтобы окна, карнизы и балконы оставались чёткими.
+   */
+  function sharpenImageData(src, amount) {
+    if (!amount || amount <= 0.01) return src;
+    const w = src.width, h = src.height;
+    const s = src.data;
+    const out = new ImageData(w, h);
+    const d = out.data;
+
+    for (let y = 0; y < h; y++) {
+      const ym = y > 0 ? y - 1 : 0;
+      const yp = y < h - 1 ? y + 1 : h - 1;
+      for (let x = 0; x < w; x++) {
+        const xm = x > 0 ? x - 1 : 0;
+        const xp = x < w - 1 ? x + 1 : w - 1;
+
+        const i = (y * w + x) * 4;
+        const il = (y * w + xm) * 4;
+        const ir = (y * w + xp) * 4;
+        const it = (ym * w + x) * 4;
+        const ib = (yp * w + x) * 4;
+
+        for (let c = 0; c < 3; c++) {
+          const avg = (s[il + c] + s[ir + c] + s[it + c] + s[ib + c]) * 0.25;
+          const val = s[i + c] + (s[i + c] - avg) * amount;
+          d[i + c] = clampByte(val);
+        }
+        d[i + 3] = 255;
+      }
+    }
+    return out;
+  }
+
+  /**
+   * Вычисляет локальную среднюю яркость (разделимое размытие) только по непустым клеткам.
    */
   function maskedBoxBlur(values, mask, W, H, radius) {
     const tmp = new Float32Array(W * H);
@@ -59,12 +97,12 @@ window.VoxelApp = window.VoxelApp || {};
   }
 
   /**
-   * Оценивает доминирующий цвет стены по центральной части фасада (верхне-средние тона).
+   * Оценивает доминирующий цвет стены по центральной части фасада.
    */
   function estimateWallColor(colors, lumas, W, H) {
     const samples = [];
     const x0 = Math.floor(W * 0.12), x1 = Math.ceil(W * 0.88);
-    const y0 = Math.floor(H * 0.2), y1 = Math.ceil(H * 0.88);
+    const y0 = Math.floor(H * 0.18), y1 = Math.ceil(H * 0.86);
 
     for (let y = y0; y < y1; y++) {
       for (let x = x0; x < x1; x++) {
@@ -80,7 +118,6 @@ window.VoxelApp = window.VoxelApp || {};
     if (samples.length === 0) return { r: 190, g: 175, b: 155, l: 178 };
 
     samples.sort((a, b) => a.l - b.l);
-    // Берём 45–82 перцентиль: отсекаем тёмные окна и яркие блики
     const lo = Math.floor(samples.length * 0.45);
     const hi = Math.max(lo + 1, Math.floor(samples.length * 0.82));
     let sr = 0, sg = 0, sb = 0, sl = 0, n = 0;
@@ -104,12 +141,60 @@ window.VoxelApp = window.VoxelApp || {};
   }
 
   /**
+   * Убирает мелкие изолированные пятна окон (шум от веток, кондиционеров, фактуры),
+   * оставляя связные области не меньше minArea клеток.
+   */
+  function filterSmallWindowComponents(types, W, H, minArea) {
+    if (minArea <= 1) return;
+    const total = W * H;
+    const visited = new Uint8Array(total);
+    const stack = [];
+    const comp = [];
+
+    for (let i = 0; i < total; i++) {
+      if (types[i] !== TYPE_WINDOW || visited[i]) continue;
+      visited[i] = 1;
+      stack.length = 0;
+      comp.length = 0;
+      stack.push(i);
+
+      while (stack.length > 0) {
+        const cur = stack.pop();
+        comp.push(cur);
+        const cx = cur % W;
+        const cy = (cur / W) | 0;
+        if (cx > 0 && types[cur - 1] === TYPE_WINDOW && !visited[cur - 1]) {
+          visited[cur - 1] = 1; stack.push(cur - 1);
+        }
+        if (cx < W - 1 && types[cur + 1] === TYPE_WINDOW && !visited[cur + 1]) {
+          visited[cur + 1] = 1; stack.push(cur + 1);
+        }
+        if (cy > 0 && types[cur - W] === TYPE_WINDOW && !visited[cur - W]) {
+          visited[cur - W] = 1; stack.push(cur - W);
+        }
+        if (cy < H - 1 && types[cur + W] === TYPE_WINDOW && !visited[cur + W]) {
+          visited[cur + W] = 1; stack.push(cur + W);
+        }
+      }
+
+      if (comp.length < minArea) {
+        for (let k = 0; k < comp.length; k++) {
+          types[comp[k]] = TYPE_WALL;
+        }
+      }
+    }
+  }
+
+  /**
    * Дискретизирует выпрямленное изображение ImageData в сетку W x H с типами и цветами.
    */
   function discretizeFacade(rectifiedImageData, gridW, gridH, opts, manualOverrides) {
-    const rw = rectifiedImageData.width;
-    const rh = rectifiedImageData.height;
-    const data = rectifiedImageData.data;
+    const sharpness = opts.sharpness !== undefined ? opts.sharpness : 0.8;
+    const srcData = sharpness > 0.01 ? sharpenImageData(rectifiedImageData, sharpness) : rectifiedImageData;
+
+    const rw = srcData.width;
+    const rh = srcData.height;
+    const data = srcData.data;
 
     const total = gridW * gridH;
     const colors = new Uint8Array(total * 3);
@@ -149,7 +234,7 @@ window.VoxelApp = window.VoxelApp || {};
     // 2. Оценка доминирующего цвета стены
     const wallColor = estimateWallColor(rawColors, lumas, gridW, gridH);
 
-    // 3. Опциональное отсечение неба/фона по верхнему краю (flood fill)
+    // 3. Опциональное отсечение неба/фона по верхнему краю
     if (opts.cutSky) {
       const visited = new Uint8Array(total);
       const queue = [];
@@ -192,17 +277,28 @@ window.VoxelApp = window.VoxelApp || {};
       }
     }
 
-    // 4. Компенсация теней (локальное поле освещённости)
+    // 4. Компенсация теней и поиск окон (с фильтром зелени деревьев)
     const solidMask = new Uint8Array(total);
     for (let i = 0; i < total; i++) solidMask[i] = types[i] !== TYPE_EMPTY ? 1 : 0;
 
     const blurRadius = Math.max(3, Math.round(Math.max(gridW, gridH) / 7));
     const localBg = maskedBoxBlur(lumas, solidMask, gridW, gridH, blurRadius);
-    const comp = opts.shadowComp; // 0..1
+    const comp = opts.shadowComp;
     const sens = opts.winSens;
+    const ignoreFoliage = opts.ignoreFoliage !== false;
 
     for (let i = 0; i < total; i++) {
       if (types[i] === TYPE_EMPTY) continue;
+
+      if (ignoreFoliage) {
+        const r = rawColors[i * 3];
+        const g = rawColors[i * 3 + 1];
+        const b = rawColors[i * 3 + 2];
+        // Листва деревьев (зелёный/оливковый заметно выше синего и не ниже красного)
+        const isGreenish = (g - b > 14 && g >= r - 6);
+        if (isGreenish) continue;
+      }
+
       const localDiff = localBg[i] - lumas[i];
       const globalDiff = wallColor.l - lumas[i];
       const darkness = comp * localDiff + (1 - comp) * globalDiff;
@@ -211,7 +307,11 @@ window.VoxelApp = window.VoxelApp || {};
       }
     }
 
-    // 5. Двери: тёмные области, касающиеся нижнего ряда фасада
+    // 5. Очистка мелкого шума окон (чтобы ветки и фактура не превращались в «дырявый сыр»)
+    const minWinArea = opts.cleanNoise ? Math.max(2, Math.round((Math.max(gridW, gridH) / 48) * 3)) : 1;
+    filterSmallWindowComponents(types, gridW, gridH, minWinArea);
+
+    // 6. Двери: тёмные области, касающиеся нижнего ряда фасада
     const doorQueue = [];
     const doorVisited = new Uint8Array(total);
     const minDoorY = Math.floor(gridH * 0.72);
@@ -241,7 +341,7 @@ window.VoxelApp = window.VoxelApp || {};
       }
     }
 
-    // 6. Применение ручных правок кистью
+    // 7. Применение ручных правок кистью
     if (manualOverrides && manualOverrides.length === total) {
       for (let i = 0; i < total; i++) {
         if (manualOverrides[i] >= 0) {
@@ -250,16 +350,16 @@ window.VoxelApp = window.VoxelApp || {};
       }
     }
 
-    // 7. Финальные цвета вокселей (с опциональной квантизацией для чистого воксельного стиля)
+    // 8. Финальные цвета вокселей
     for (let i = 0; i < total; i++) {
       let r = rawColors[i * 3];
       let g = rawColors[i * 3 + 1];
       let b = rawColors[i * 3 + 2];
 
       if (opts.quantize) {
-        r = quantizeChannel(r, 14);
-        g = quantizeChannel(g, 14);
-        b = quantizeChannel(b, 14);
+        r = quantizeChannel(r, 10);
+        g = quantizeChannel(g, 10);
+        b = quantizeChannel(b, 10);
       }
       colors[i * 3] = r;
       colors[i * 3 + 1] = g;
