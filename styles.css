@@ -496,4 +496,21 @@ body {
   background: rgba(239, 68, 68, 0.12);
 }
 
+.selected-card {
+  background: var(--surface-2);
+  border: 1px solid var(--accent);
+  border-radius: 6px;
+  padding: 10px;
+  margin-top: 8px;
+}
+
+.btn.danger {
+  color: #ef4444;
+  border-color: rgba(239, 68, 68, 0.45);
+}
+.btn.danger:hover {
+  background: rgba(239, 68, 68, 0.1);
+  border-color: #ef4444;
+}
+
 .hidden { display: none !important; }

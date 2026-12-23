@@ -645,6 +645,79 @@
     });
   }
 
+  function refreshReplaceDropdown(selectedTplId) {
+    const sel = $('replaceModelSelect');
+    if (!sel) return;
+    sel.innerHTML = '';
+
+    const curOpt = document.createElement('option');
+    curOpt.value = '__current__';
+    curOpt.textContent = `Текущее из редактора (${state.srcName})`;
+    sel.appendChild(curOpt);
+
+    state.library.forEach((item) => {
+      const opt = document.createElement('option');
+      opt.value = item.id;
+      opt.textContent = item.name;
+      if (item.id === selectedTplId) opt.selected = true;
+      sel.appendChild(opt);
+    });
+  }
+
+  function updateSelectedBuildingUI(info) {
+    const card = $('selectedBuildingCard');
+    const hint = $('noSelectionHint');
+    if (!info) {
+      card.classList.add('hidden');
+      hint.classList.remove('hidden');
+      return;
+    }
+    card.classList.remove('hidden');
+    hint.classList.add('hidden');
+    $('selBldId').textContent = '#' + info.id;
+    $('selBldName').textContent = `Модель: ${info.templateName} · поворот ${info.rotDeg}°`;
+    $('selHeightSlider').value = info.heightVar.toFixed(2);
+    $('selHeightVal').textContent = info.heightVar.toFixed(2) + '×';
+    refreshReplaceDropdown(info.templateId);
+  }
+
+  function addPresetBuildingsToLibrary() {
+    const kinds = ['brick', 'office', 'classic'];
+    kinds.forEach((kind) => {
+      const preset = Demo.createPresetFacade(kind);
+      const imgData = preset.canvas.getContext('2d').getImageData(0, 0, preset.canvas.width, preset.canvas.height);
+      const aspect = preset.canvas.width / preset.canvas.height;
+      const gw = aspect >= 1 ? 64 : Math.max(16, Math.round(64 * aspect));
+      const gh = aspect >= 1 ? Math.max(16, Math.round(64 / aspect)) : 64;
+      const grid = Discretize.discretizeFacade(imgData, gw, gh, {
+        winSens: 26,
+        shadowComp: 0.5,
+        cleanNoise: true,
+        ignoreFoliage: false,
+        cutSky: false,
+        skyTol: 42,
+        quantize: false
+      }, null);
+
+      state.library.push({
+        id: 'preset_' + kind + '_' + Date.now() + '_' + Math.floor(Math.random() * 100),
+        name: preset.name,
+        thumbUrl: preset.canvas.toDataURL('image/jpeg', 0.75),
+        grid,
+        depth: preset.depth,
+        roofType: preset.roofType,
+        sideWindows: true,
+        recessDepth: 3,
+        archProtrusion: 1,
+        treeOffset: 8,
+        ultraSharp: true,
+        facadeCanvas: preset.canvas
+      });
+    });
+    renderLibraryList();
+    refreshReplaceDropdown();
+  }
+
   function rebuildCity(resetCam) {
     if (!state.cityScene) {
       state.cityScene = new City.CityScene($('cityContainer'));
@@ -652,6 +725,7 @@
         $('cityLodHud').textContent =
           `Домов: ${st.total} | Вблизи (воксели): ${st.lod0} · Средне (фасад-блок): ${st.lod1} · Вдали (пятна): ${st.lod2}`;
       };
+      state.cityScene.onSelectBuilding = (info) => updateSelectedBuildingUI(info);
     }
 
     const items = state.library.length > 0 ? state.library : [snapshotCurrentBuilding()].filter(Boolean);
@@ -1021,6 +1095,42 @@
 
     $('resetCityCamBtn').addEventListener('click', () => {
       if (state.cityScene) state.cityScene.resetCamera(state.cityBlocks);
+    });
+
+    $('addPresetsBtn').addEventListener('click', () => {
+      addPresetBuildingsToLibrary();
+      const btn = $('addPresetsBtn');
+      btn.textContent = 'Добавлено 3 дома!';
+      setTimeout(() => { btn.textContent = '+ 3 типовых дома'; }, 1500);
+    });
+
+    const applyReplacement = () => {
+      if (!state.cityScene) return;
+      const val = $('replaceModelSelect').value;
+      let item = null;
+      if (val === '__current__') {
+        item = snapshotCurrentBuilding();
+      } else {
+        item = state.library.find(b => b.id === val);
+      }
+      if (item) state.cityScene.replaceSelectedWithItem(item);
+    };
+
+    $('replaceSelectedBtn').addEventListener('click', applyReplacement);
+    $('replaceModelSelect').addEventListener('change', applyReplacement);
+
+    $('rotateSelectedBtn').addEventListener('click', () => {
+      if (state.cityScene) state.cityScene.rotateSelected90();
+    });
+
+    $('selHeightSlider').addEventListener('input', (e) => {
+      const hv = parseFloat(e.target.value);
+      $('selHeightVal').textContent = hv.toFixed(2) + '×';
+      if (state.cityScene) state.cityScene.setSelectedHeightScale(hv);
+    });
+
+    $('deleteSelectedBtn').addEventListener('click', () => {
+      if (state.cityScene) state.cityScene.deleteSelected();
     });
 
     // Экспорт

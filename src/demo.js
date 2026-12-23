@@ -191,5 +191,81 @@ window.VoxelApp = window.VoxelApp || {};
     return { canvas, suggestedCorners };
   }
 
-  ns.Demo = { createDemoPhoto };
+  /**
+   * Создаёт готовый типовой фасад (canvas) для быстрого наполнения библиотеки района
+   * и проверки замены зданий: 'brick' (кирпичный дом), 'office' (стеклянная башня), 'classic' (классика).
+   */
+  function createPresetFacade(kind) {
+    const fw = 320, fh = kind === 'office' ? 520 : (kind === 'classic' ? 360 : 400);
+    const c = document.createElement('canvas');
+    c.width = fw;
+    c.height = fh;
+    const ctx = c.getContext('2d');
+
+    if (kind === 'office') {
+      ctx.fillStyle = '#5c728a';
+      ctx.fillRect(0, 0, fw, fh);
+      for (let r = 0; r < 9; r++) {
+        const y = 22 + r * 52;
+        ctx.fillStyle = '#8aa1b8';
+        ctx.fillRect(0, y - 8, fw, 6);
+        for (let col = 0; col < 5; col++) {
+          const x = 16 + col * 60;
+          const g = ctx.createLinearGradient(x, y, x + 46, y + 34);
+          g.addColorStop(0, '#182c42');
+          g.addColorStop(1, '#294b6e');
+          ctx.fillStyle = g;
+          ctx.fillRect(x, y, 46, 34);
+        }
+      }
+      ctx.fillStyle = '#14202b';
+      ctx.fillRect(110, fh - 68, 100, 68);
+      return { canvas: c, name: 'Стеклянная башня', roofType: 'flat', depth: 20 };
+    }
+
+    if (kind === 'classic') {
+      ctx.fillStyle = '#d8ccb8';
+      ctx.fillRect(0, 0, fw, fh);
+      ctx.fillStyle = '#efe7da';
+      ctx.fillRect(0, 0, fw, 18);
+      ctx.fillRect(0, 120, fw, 8);
+      ctx.fillRect(0, 240, fw, 8);
+      for (let r = 0; r < 3; r++) {
+        const y = 34 + r * 114;
+        for (let col = 0; col < 4; col++) {
+          if (r === 2 && (col === 1 || col === 2)) continue;
+          const x = 24 + col * 72;
+          ctx.fillStyle = '#f5efe4';
+          ctx.fillRect(x - 4, y - 4, 48, 70);
+          ctx.fillStyle = '#1f2d3a';
+          ctx.fillRect(x, y, 40, 62);
+        }
+      }
+      ctx.fillStyle = '#472c1c';
+      ctx.fillRect(124, fh - 90, 72, 90);
+      return { canvas: c, name: 'Классический особняк', roofType: 'hip', depth: 18 };
+    }
+
+    // 'brick' — кирпичная пятиэтажка
+    ctx.fillStyle = '#a85a46';
+    ctx.fillRect(0, 0, fw, fh);
+    ctx.fillStyle = '#cfa995';
+    ctx.fillRect(0, 0, fw, 14);
+    for (let r = 0; r < 5; r++) {
+      const y = 26 + r * 74;
+      for (let col = 0; col < 4; col++) {
+        if (r === 4 && col === 1) continue;
+        const x = 22 + col * 74;
+        ctx.fillStyle = '#e8d7cc';
+        ctx.fillRect(x - 3, y - 3, 48, 48);
+        ctx.fillStyle = '#1b2633';
+        ctx.fillRect(x, y, 42, 42);
+      }
+    }
+    ctx.fillStyle = '#33221a';
+    ctx.fillRect(92, fh - 64, 52, 64);
+    return { canvas: c, name: 'Кирпичная пятиэтажка', roofType: 'gable', depth: 18 };
+  }
+
+  ns.Demo = { createDemoPhoto, createPresetFacade };
 })(window.VoxelApp);

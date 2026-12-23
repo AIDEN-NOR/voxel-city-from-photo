@@ -5,7 +5,6 @@ window.VoxelApp = window.VoxelApp || {};
 
   const { buildVoxelBuildingGroup, buildMidLodMesh, buildFarLodMesh } = ns.Voxel3D;
 
-  // Детерминированный генератор случайных чисел (Mulberry32)
   function mulberry32(seed) {
     let a = seed >>> 0;
     return function () {
@@ -18,7 +17,7 @@ window.VoxelApp = window.VoxelApp || {};
   }
 
   /**
-   * Лёгкое рекурсивное клонирование шаблонной группы с общими GPU-буферами (нулевые расходы VRAM).
+   * Лёгкое рекурсивное клонирование шаблонной группы с общими GPU-буферами.
    */
   function cloneVoxelTemplate(srcGroup) {
     const g = new THREE.Group();
@@ -56,13 +55,20 @@ window.VoxelApp = window.VoxelApp || {};
       this.renderer = null;
       this.controls = null;
       this.cityGroup = null;
-      this.lodEntries = []; // { lod, x, z, level }
+      this.buildingsGroup = null;
+      this.selectionBox = null;
+      this.lodEntries = [];
+      this.templateMap = new Map(); // id -> compiled template
+      this.selectedEntry = null;
       this.initialized = false;
       this.rafId = null;
       this.onLodStats = null;
+      this.onSelectBuilding = null;
       this._lastHudTime = 0;
       this._blockCount = 5;
       this._lodDistances = { mid: 170, far: 360 };
+      this._raycaster = null;
+      this._pointerDown = null;
     }
 
     init() {
@@ -125,9 +131,215 @@ window.VoxelApp = window.VoxelApp || {};
       this.cityGroup = new THREE.Group();
       this.scene.add(this.cityGroup);
 
+      this._raycaster = new THREE.Raycaster();
+      this._bindPicking();
+
       this.initialized = true;
       this._animate();
       return { ok: true };
+    }
+
+    _bindPicking() {
+      const dom = this.renderer.domElement;
+      dom.addEventListener('pointerdown', (e) => {
+        if (e.button !== 0) return;
+        this._pointerDown = { x: e.clientX, y: e.clientY };
+      });
+      dom.addEventListener('pointerup', (e) => {
+        if (e.button !== 0 || !this._pointerDown) return;
+        const dist = Math.hypot(e.clientX - this._pointerDown.x, e.clientY - this._pointerDown.y);
+        this._pointerDown = null;
+        if (dist > 6) return; // это было вращение камеры, не клик
+        this._pickAtClient(e.clientX, e.clientY);
+      });
+    }
+
+    _pickAtClient(clientX, clientY) {
+      if (!this.buildingsGroup || this.lodEntries.length === 0) return;
+      const rect = this.renderer.domElement.getBoundingClientRect();
+      const ndc = new THREE.Vector2(
+        ((clientX - rect.left) / rect.width) * 2 - 1,
+        -((clientY - rect.top) / rect.height) * 2 + 1
+      );
+
+      this._raycaster.setFromCamera(ndc, this.camera);
+
+      // Собираем видимые хитбоксы (m1 / m2 всегда имеют простой BoxGeometry для мгновенного точного raycast!)
+      const pickTargets = [];
+      for (let i = 0; i < this.lodEntries.length; i++) {
+        const e = this.lodEntries[i];
+        if (e.hitMesh) pickTargets.push(e.hitMesh);
+      }
+
+      const hits = this._raycaster.intersectObjects(pickTargets, false);
+      if (hits.length > 0) {
+        const entry = hits[0].object.userData.entry;
+        this.selectEntry(entry);
+      } else {
+        this.selectEntry(null);
+      }
+    }
+
+    selectEntry(entry) {
+      this.selectedEntry = entry || null;
+      if (this.selectionBox) {
+        this.scene.remove(this.selectionBox);
+        this.selectionBox.geometry.dispose();
+        this.selectionBox.material.dispose();
+        this.selectionBox = null;
+      }
+
+      if (this.selectedEntry) {
+        const e = this.selectedEntry;
+        const boxGeo = new THREE.BoxGeometry(
+          e.dims.w * e.unitScale * e.scaleVar + 1.4,
+          e.dims.h * e.unitScale * e.scaleVar * e.heightVar + 1.4,
+          e.dims.d * e.unitScale * e.scaleVar + 1.4
+        );
+        const edges = new THREE.EdgesGeometry(boxGeo);
+        boxGeo.dispose();
+        const lineMat = new THREE.LineBasicMaterial({ color: 0x38bdf8, linewidth: 2 });
+        this.selectionBox = new THREE.LineSegments(edges, lineMat);
+        this.selectionBox.position.set(
+          e.x,
+          0.4 + (e.dims.h * e.unitScale * e.scaleVar * e.heightVar) * 0.5,
+          e.z
+        );
+        this.selectionBox.rotation.y = e.rotY;
+        this.scene.add(this.selectionBox);
+      }
+
+      if (this.onSelectBuilding) {
+        this.onSelectBuilding(this.selectedEntry ? {
+          id: this.selectedEntry.id,
+          templateId: this.selectedEntry.templateId,
+          templateName: this.selectedEntry.templateName,
+          heightVar: this.selectedEntry.heightVar,
+          rotDeg: Math.round((this.selectedEntry.rotY * 180) / Math.PI) % 360
+        } : null);
+      }
+    }
+
+    compileTemplate(item) {
+      if (this.templateMap.has(item.id)) return this.templateMap.get(item.id);
+      const maxAniso = this.renderer ? this.renderer.capabilities.getMaxAnisotropy() : 4;
+      let facadeTex = null;
+      if (item.facadeCanvas) {
+        facadeTex = new THREE.CanvasTexture(item.facadeCanvas);
+        facadeTex.encoding = THREE.sRGBEncoding;
+        facadeTex.anisotropy = maxAniso;
+      }
+
+      const built0 = buildVoxelBuildingGroup(item.grid, {
+        depth: item.depth,
+        roofType: item.roofType,
+        sideWindows: item.sideWindows,
+        recessDepth: item.recessDepth !== undefined ? item.recessDepth : 4,
+        archProtrusion: item.archProtrusion !== undefined ? item.archProtrusion : 2,
+        treeOffset: item.treeOffset !== undefined ? item.treeOffset : 8,
+        ultraSharp: item.ultraSharp !== false,
+        facadeTexture: facadeTex,
+        castShadows: true
+      });
+      const dims = built0.dimensions;
+      const targetW = 24;
+      const unitScale = targetW / Math.max(8, dims.w);
+
+      const lod1 = buildMidLodMesh(dims, item.grid.wallColor, facadeTex);
+      const lod2 = buildFarLodMesh(dims, item.grid.wallColor);
+
+      const tpl = {
+        id: item.id,
+        name: item.name,
+        lod0Template: built0.group,
+        lod1Template: lod1,
+        lod2Template: lod2,
+        dims,
+        unitScale
+      };
+      this.templateMap.set(item.id, tpl);
+      return tpl;
+    }
+
+    _populateEntryWrapper(entry, tpl) {
+      while (entry.wrapper.children.length > 0) {
+        entry.wrapper.remove(entry.wrapper.children[0]);
+      }
+
+      const s = tpl.unitScale * entry.scaleVar;
+      const hy = entry.heightVar;
+
+      const g0 = cloneVoxelTemplate(tpl.lod0Template);
+      g0.scale.set(s, s * hy, s);
+
+      const m1 = tpl.lod1Template.clone();
+      m1.scale.set(s, s * hy, s);
+      m1.position.y = tpl.dims.h * s * hy * 0.5;
+
+      const m2 = tpl.lod2Template.clone();
+      m2.scale.set(s, s * hy, s);
+      m2.position.y = tpl.dims.h * s * hy * 0.5;
+
+      // Невидимый хитбокс для быстрого и точного выбора кликом на любом уровне LOD
+      const hitGeo = new THREE.BoxGeometry(tpl.dims.w * s, tpl.dims.h * s * hy, tpl.dims.d * s);
+      const hitMat = new THREE.MeshBasicMaterial({ visible: false });
+      const hitMesh = new THREE.Mesh(hitGeo, hitMat);
+      hitMesh.position.y = tpl.dims.h * s * hy * 0.5;
+      hitMesh.userData.entry = entry;
+
+      g0.visible = (entry.level === 0);
+      m1.visible = (entry.level === 1);
+      m2.visible = (entry.level === 2);
+
+      entry.wrapper.add(g0, m1, m2, hitMesh);
+      entry.g0 = g0;
+      entry.m1 = m1;
+      entry.m2 = m2;
+      entry.hitMesh = hitMesh;
+      entry.dims = tpl.dims;
+      entry.unitScale = tpl.unitScale;
+      entry.templateId = tpl.id;
+      entry.templateName = tpl.name;
+    }
+
+    /**
+     * Заменяет выбранное здание в районе на другую модель из библиотеки.
+     */
+    replaceSelectedWithItem(item) {
+      if (!this.selectedEntry || !item) return false;
+      const tpl = this.compileTemplate(item);
+      this._populateEntryWrapper(this.selectedEntry, tpl);
+      this.selectEntry(this.selectedEntry);
+      return true;
+    }
+
+    rotateSelected90() {
+      if (!this.selectedEntry) return;
+      this.selectedEntry.rotY = (this.selectedEntry.rotY + Math.PI / 2) % (Math.PI * 2);
+      this.selectedEntry.wrapper.rotation.y = this.selectedEntry.rotY;
+      this.selectEntry(this.selectedEntry);
+    }
+
+    setSelectedHeightScale(hVar) {
+      if (!this.selectedEntry) return;
+      const e = this.selectedEntry;
+      e.heightVar = hVar;
+      const tpl = this.templateMap.get(e.templateId);
+      if (tpl) {
+        this._populateEntryWrapper(e, tpl);
+        this.selectEntry(e);
+      }
+    }
+
+    deleteSelected() {
+      if (!this.selectedEntry) return;
+      const e = this.selectedEntry;
+      this.buildingsGroup.remove(e.wrapper);
+      const idx = this.lodEntries.indexOf(e);
+      if (idx >= 0) this.lodEntries.splice(idx, 1);
+      this.selectEntry(null);
+      this._lastHudTime = 0;
+      this._updateLod();
     }
 
     resize() {
@@ -154,21 +366,18 @@ window.VoxelApp = window.VoxelApp || {};
       else this._lodDistances = { mid: 170, far: 360 };
     }
 
-    /**
-     * Генерирует процедурный район из массива зданий-шаблонов с 3-уровневым LOD.
-     * buildingItems: [{ name, grid, depth, roofType, sideWindows, facadeCanvas }]
-     */
     buildDistrict(buildingItems, opts) {
       if (!this.initialized) {
         const res = this.init();
         if (!res.ok) return res;
       }
 
-      // Очистка прошлой сцены района
+      this.selectEntry(null);
       while (this.cityGroup.children.length > 0) {
         this.cityGroup.remove(this.cityGroup.children[0]);
       }
       this.lodEntries = [];
+      this.templateMap.clear();
 
       if (!buildingItems || buildingItems.length === 0) {
         return { ok: true, buildingCount: 0, blocks: 0 };
@@ -179,54 +388,14 @@ window.VoxelApp = window.VoxelApp || {};
       this._blockCount = blocks;
       const rng = mulberry32(seed);
 
-      // 1. Готовим 3 уровня LOD для каждого уникального здания из библиотеки
-      const maxAniso = this.renderer ? this.renderer.capabilities.getMaxAnisotropy() : 4;
-      const templates = buildingItems.map((item) => {
-        let facadeTex = null;
-        if (item.facadeCanvas) {
-          facadeTex = new THREE.CanvasTexture(item.facadeCanvas);
-          facadeTex.encoding = THREE.sRGBEncoding;
-          facadeTex.anisotropy = maxAniso;
-        }
+      const templates = buildingItems.map((item) => this.compileTemplate(item));
 
-        const built0 = buildVoxelBuildingGroup(item.grid, {
-          depth: item.depth,
-          roofType: item.roofType,
-          sideWindows: item.sideWindows,
-          recessDepth: item.recessDepth !== undefined ? item.recessDepth : 4,
-          archProtrusion: item.archProtrusion !== undefined ? item.archProtrusion : 2,
-          ultraSharp: item.ultraSharp !== false,
-          facadeTexture: facadeTex,
-          castShadows: true
-        });
-        const dims = built0.dimensions;
-        // Нормируем масштаб здания в районе: ширина фасада ~ 24 мировых единицы
-        const targetW = 24;
-        const unitScale = targetW / Math.max(8, dims.w);
-
-        const lod1 = buildMidLodMesh(dims, item.grid.wallColor, facadeTex);
-        const lod2 = buildFarLodMesh(dims, item.grid.wallColor);
-
-        return {
-          name: item.name,
-          lod0Template: built0.group,
-          lod1Template: lod1,
-          lod2Template: lod2,
-          dims,
-          unitScale,
-          worldW: dims.w * unitScale,
-          worldH: dims.h * unitScale,
-          worldD: dims.d * unitScale
-        };
-      });
-
-      // 2. Геометрия земли, улиц, проспектов и кварталов
       const blockSize = 68;
       const roadW = 14;
       const step = blockSize + roadW;
       const citySpan = blocks * step + roadW;
+      const halfSpan = citySpan * 0.5;
 
-      // Асфальтовая подложка всего района
       const groundGeo = new THREE.PlaneGeometry(citySpan + 400, citySpan + 400);
       const groundMat = new THREE.MeshStandardMaterial({ color: 0x3b424c, roughness: 0.95 });
       const ground = new THREE.Mesh(groundGeo, groundMat);
@@ -234,9 +403,7 @@ window.VoxelApp = window.VoxelApp || {};
       ground.receiveShadow = true;
       this.cityGroup.add(ground);
 
-      // Разметка дорог (пунктир)
       const dashPositions = [];
-      const halfSpan = citySpan * 0.5;
       for (let i = 0; i <= blocks; i++) {
         const pos = -halfSpan + roadW * 0.5 + i * step;
         for (let t = -halfSpan + 8; t < halfSpan - 8; t += 12) {
@@ -259,28 +426,28 @@ window.VoxelApp = window.VoxelApp || {};
         this.cityGroup.add(dashMesh);
       }
 
-      // Кварталы (тротуары, дворы, парки, деревья и здания)
+      this.buildingsGroup = new THREE.Group();
+      this.cityGroup.add(this.buildingsGroup);
+
       const sidewalkMat = new THREE.MeshStandardMaterial({ color: 0x9aa3ad, roughness: 0.92 });
       const lawnMat = new THREE.MeshStandardMaterial({ color: 0x4f7a49, roughness: 0.95 });
       const parkMat = new THREE.MeshStandardMaterial({ color: 0x447240, roughness: 0.95 });
 
       const treePositions = [];
       const dummy = new THREE.Object3D();
+      let nextEntryId = 1;
 
       for (let bx = 0; bx < blocks; bx++) {
         for (let bz = 0; bz < blocks; bz++) {
           const cx = -halfSpan + roadW + bx * step + blockSize * 0.5;
           const cz = -halfSpan + roadW + bz * step + blockSize * 0.5;
-
           const isPark = (blocks >= 3 && rng() < 0.14);
 
-          // Тротуар квартала
           const swMesh = new THREE.Mesh(new THREE.BoxGeometry(blockSize, 0.4, blockSize), sidewalkMat);
           swMesh.position.set(cx, 0.2, cz);
           swMesh.receiveShadow = true;
           this.cityGroup.add(swMesh);
 
-          // Внутренний газон / парк
           const lawnSize = isPark ? blockSize - 5 : blockSize - 18;
           const lawn = new THREE.Mesh(
             new THREE.PlaneGeometry(lawnSize, lawnSize),
@@ -303,7 +470,6 @@ window.VoxelApp = window.VoxelApp || {};
             continue;
           }
 
-          // Дворовые деревья
           for (let t = 0; t < 3; t++) {
             treePositions.push({
               x: cx + (rng() - 0.5) * 14,
@@ -312,62 +478,54 @@ window.VoxelApp = window.VoxelApp || {};
             });
           }
 
-          // Расстановка 4 зданий по периметру квартала лицом к улицам
           const slots = [
-            { dx: -15, dz: 19, rotY: 0 },          // южная улица
+            { dx: -15, dz: 19, rotY: 0 },
             { dx: 15, dz: 19, rotY: 0 },
-            { dx: 15, dz: -19, rotY: Math.PI },    // северная улица
+            { dx: 15, dz: -19, rotY: Math.PI },
             { dx: -15, dz: -19, rotY: Math.PI }
           ];
 
-          // Иногда ставим здания вдоль западной/восточной улиц для разнообразия квартала
           if (rng() < 0.45) {
             slots[1] = { dx: 19, dz: 0, rotY: Math.PI / 2 };
             slots[3] = { dx: -19, dz: 0, rotY: -Math.PI / 2 };
           }
 
           slots.forEach((slot) => {
-            if (rng() < 0.12) return; // небольшой просвет между домами
+            if (rng() < 0.12) return;
             const tpl = templates[Math.floor(rng() * templates.length)];
             const scaleVar = 0.86 + rng() * 0.24;
             const heightVar = 0.85 + rng() * 0.32;
-            const s = tpl.unitScale * scaleVar;
 
             const wrapper = new THREE.Group();
             wrapper.position.set(cx + slot.dx, 0.4, cz + slot.dz);
             wrapper.rotation.y = slot.rotY;
 
-            const g0 = cloneVoxelTemplate(tpl.lod0Template);
-            g0.scale.set(s, s * heightVar, s);
-
-            const m1 = tpl.lod1Template.clone();
-            m1.scale.set(s, s * heightVar, s);
-            m1.position.y = tpl.dims.h * s * heightVar * 0.5;
-
-            const m2 = tpl.lod2Template.clone();
-            m2.scale.set(s, s * heightVar, s);
-            m2.position.y = tpl.dims.h * s * heightVar * 0.5;
-
-            g0.visible = false;
-            m1.visible = true;
-            m2.visible = false;
-
-            wrapper.add(g0, m1, m2);
-            this.cityGroup.add(wrapper);
-
-            this.lodEntries.push({
+            const entry = {
+              id: nextEntryId++,
+              wrapper,
               x: cx + slot.dx,
               z: cz + slot.dz,
-              g0,
-              m1,
-              m2,
-              level: 1
-            });
+              rotY: slot.rotY,
+              scaleVar,
+              heightVar,
+              level: 1,
+              g0: null,
+              m1: null,
+              m2: null,
+              hitMesh: null,
+              dims: tpl.dims,
+              unitScale: tpl.unitScale,
+              templateId: tpl.id,
+              templateName: tpl.name
+            };
+
+            this._populateEntryWrapper(entry, tpl);
+            this.buildingsGroup.add(wrapper);
+            this.lodEntries.push(entry);
           });
         }
       }
 
-      // 3. Воксельные деревья (одним InstancedMesh на весь район)
       if (treePositions.length > 0) {
         const trunkGeo = new THREE.BoxGeometry(1.1, 3.2, 1.1);
         const trunkMat = new THREE.MeshStandardMaterial({ color: 0x594230, roughness: 0.95 });
@@ -394,6 +552,7 @@ window.VoxelApp = window.VoxelApp || {};
         this.cityGroup.add(trunks, crowns);
       }
 
+      this._lastHudTime = 0;
       this._updateLod();
       return {
         ok: true,
@@ -420,9 +579,9 @@ window.VoxelApp = window.VoxelApp || {};
         const nextLevel = distSq < dMidSq ? 0 : (distSq < dFarSq ? 1 : 2);
         if (nextLevel !== e.level) {
           e.level = nextLevel;
-          e.g0.visible = (nextLevel === 0);
-          e.m1.visible = (nextLevel === 1);
-          e.m2.visible = (nextLevel === 2);
+          if (e.g0) e.g0.visible = (nextLevel === 0);
+          if (e.m1) e.m1.visible = (nextLevel === 1);
+          if (e.m2) e.m2.visible = (nextLevel === 2);
         }
         if (nextLevel === 0) c0++;
         else if (nextLevel === 1) c1++;

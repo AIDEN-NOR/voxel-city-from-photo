@@ -95,7 +95,7 @@
           <div id="cityError" class="three-error hidden"></div>
           <div class="lod-hud" id="cityLodHud">LOD: загрузка района…</div>
           <div class="stage-hint">
-            Отдаляйте и приближайте камеру колесом мыши: вблизи — полные воксели, на средней дистанции — блоки с текстурой фасада, вдали — цветные квартальные силуэты.
+            Клик ЛКМ по зданию — выбрать и заменить модель. Тяните ЛКМ — вращение, ПКМ — сдвиг, колесо — масштаб (LOD).
           </div>
         </div>
       </div>
@@ -257,8 +257,33 @@
         </div>
         <div class="stats-box" id="cityStats"></div>
 
+        <!-- Инспектор выбранного здания -->
+        <div id="selectedBuildingCard" class="selected-card hidden">
+          <h3 class="subhead" style="margin-top:0">Выбранное здание <span id="selBldId"></span></h3>
+          <div class="muted" id="selBldName" style="margin-bottom:8px"></div>
+          <label class="select-ctrl">
+            <span>Заменить на модель</span>
+            <select id="replaceModelSelect"></select>
+          </label>
+          <div class="btn-row">
+            <button id="replaceSelectedBtn" class="btn primary small">Заменить</button>
+            <button id="rotateSelectedBtn" class="btn small">Повернуть 90°</button>
+          </div>
+          <label class="range-ctrl">
+            <span>Высота дома</span>
+            <span id="selHeightVal">1.00×</span>
+            <input id="selHeightSlider" type="range" min="0.55" max="1.85" step="0.05" value="1.00">
+          </label>
+          <button id="deleteSelectedBtn" class="btn small danger full">Удалить здание с участка</button>
+        </div>
+        <div id="noSelectionHint" class="muted" style="margin-top:8px">
+          Кликните по любому дому в районе, чтобы выделить его, повернуть, изменить высоту или заменить на другую модель.
+        </div>
+
         <h3 class="subhead">Библиотека зданий (<span id="libCount">0</span>)</h3>
-        <p class="muted">Загружайте разные фото и нажимайте «+ Добавить в библиотеку района», чтобы наполнить улицы разными домами.</p>
+        <div class="btn-row">
+          <button id="addPresetsBtn" class="btn small">+ 3 типовых дома</button>
+        </div>
         <div id="libraryList" class="library-list"></div>
       </div>
 
