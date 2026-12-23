@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Демо-ролик 3 мин — Фото → Воксельный город</title>
+  <link rel="stylesheet" href="styles.css">
+  <style>
+    body { overflow: auto; }
+    .showcase-wrap {
+      max-width: 1220px;
+      width: 100%;
+      margin: 14px auto 28px;
+      padding: 0 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .player-card {
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      padding: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    #stageCanvas {
+      width: 100%;
+      aspect-ratio: 16 / 9;
+      display: block;
+      background: #0b1118;
+      border-radius: 8px;
+    }
+    .player-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+    .time-readout {
+      font-variant-numeric: tabular-nums;
+      font-weight: 600;
+      font-size: 13.5px;
+      min-width: 96px;
+    }
+    #seekBar {
+      flex: 1;
+      min-width: 160px;
+      accent-color: var(--accent);
+    }
+    .chapters {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+    .chap-btn {
+      font: inherit;
+      font-size: 12.5px;
+      padding: 5px 9px;
+      border-radius: 6px;
+      border: 1px solid var(--line);
+      background: var(--surface-2);
+      color: var(--fg);
+      cursor: pointer;
+    }
+    .chap-btn.active {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: var(--accent-fg);
+    }
+    .teleprompter {
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      padding: 14px 16px;
+    }
+    .teleprompter h2 {
+      margin: 0 0 6px;
+      font-size: 14px;
+      color: var(--muted);
+    }
+    #prompterText {
+      font-size: 16px;
+      line-height: 1.55;
+      color: var(--fg);
+    }
+    .rec-btn {
+      background: #dc2626 !important;
+      border-color: #dc2626 !important;
+      color: #ffffff !important;
+    }
+    .rec-btn.recording {
+      animation: pulse 1.2s infinite;
+    }
+    @keyframes pulse {
+      0%, 100% { opacity: 1; }
+      50% { opacity: 0.65; }
+    }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <h1>Фото → Воксельный город</h1>
+      <span class="badge">Презентационный ролик · 3:00</span>
+    </div>
+    <div class="top-actions">
+      <a href="index.html" class="btn">← Вернуться в редактор</a>
+    </div>
+  </header>
+
+  <main class="showcase-wrap">
+    <div class="player-card">
+      <canvas id="stageCanvas" width="1280" height="720"></canvas>
+
+      <div class="player-bar">
+        <button id="playBtn" class="btn primary">▶ Старт</button>
+        <button id="restartBtn" class="btn">↺ Сначала</button>
+        <span class="time-readout" id="timeReadout">0:00 / 3:00</span>
+        <input id="seekBar" type="range" min="0" max="180" step="0.1" value="0">
+        <label class="inline-ctrl">
+          <input id="subsCheck" type="checkbox" checked> Субтитры
+        </label>
+        <button id="recordBtn" class="btn rec-btn">● Записать видео (.webm)</button>
+      </div>
+
+      <div class="chapters" id="chaptersBar"></div>
+      <div id="recStatus" class="muted" style="margin:0"></div>
+    </div>
+
+    <div class="teleprompter">
+      <h2>Текст для озвучки текущей сцены (телесуфлёр)</h2>
+      <div id="prompterText">Загрузка 3D-сцены и 3 зданий тестового района…</div>
+    </div>
+  </main>
+
+  <script src="https://cdn.jsdelivr.net/npm/three@0.147.0/build/three.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/three@0.147.0/examples/js/controls/OrbitControls.js"></script>
+
+  <script src="src/homography.js"></script>
+  <script src="src/discretize.js"></script>
+  <script src="src/arch_style.js"></script>
+  <script src="src/voxel3d.js"></script>
+  <script src="src/city.js"></script>
+  <script src="src/showcase_assets.js"></script>
+  <script src="src/showcase.js"></script>
+</body>
+</html>
