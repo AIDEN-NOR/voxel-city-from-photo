@@ -223,29 +223,53 @@ window.VoxelApp = window.VoxelApp || {};
     compileTemplate(item) {
       if (this.templateMap.has(item.id)) return this.templateMap.get(item.id);
       const maxAniso = this.renderer ? this.renderer.capabilities.getMaxAnisotropy() : 4;
-      let facadeTex = null;
-      if (item.facadeCanvas) {
-        facadeTex = new THREE.CanvasTexture(item.facadeCanvas);
-        facadeTex.encoding = THREE.sRGBEncoding;
-        facadeTex.anisotropy = maxAniso;
-      }
+      const ArchStyle = ns.ArchStyle;
+      const detected = ArchStyle.detectArchStyle(item.grid);
+      const style = (item.archStyle && item.archStyle !== 'auto') ? item.archStyle : detected.style;
+
+      const makeTex = (canvas) => {
+        if (!canvas) return null;
+        const t = new THREE.CanvasTexture(canvas);
+        t.encoding = THREE.sRGBEncoding;
+        t.anisotropy = maxAniso;
+        return t;
+      };
+
+      const facadeTex = makeTex(item.facadeCanvas);
+      const sideCanvas = ArchStyle.createSideWallCanvas(item.grid, style, detected.floors);
+      const backCanvas = item.facadeCanvas ? ArchStyle.createBackFacadeCanvas(item.facadeCanvas) : null;
+      const roofCanvas = ArchStyle.createRoofCanvas(item.grid, style);
+
+      const sideTex = makeTex(sideCanvas);
+      const backTex = makeTex(backCanvas);
+      const roofTex = makeTex(roofCanvas);
+
+      // Гарантируем реалистичную толщину корпуса в районе (не плоская доминошка)
+      const styleDef = ArchStyle.getStyleDefaults(style);
+      const effectiveDepth = Math.max(
+        item.depth || 20,
+        Math.round(item.grid.width * styleDef.depthRatio)
+      );
 
       const built0 = buildVoxelBuildingGroup(item.grid, {
-        depth: item.depth,
-        roofType: item.roofType,
+        depth: effectiveDepth,
+        roofType: item.roofType || styleDef.roofType,
+        archStyle: style,
         sideWindows: item.sideWindows,
         recessDepth: item.recessDepth !== undefined ? item.recessDepth : 4,
         archProtrusion: item.archProtrusion !== undefined ? item.archProtrusion : 2,
         treeOffset: item.treeOffset !== undefined ? item.treeOffset : 8,
         ultraSharp: item.ultraSharp !== false,
         facadeTexture: facadeTex,
+        sideTexture: sideTex,
+        backTexture: backTex,
         castShadows: true
       });
       const dims = built0.dimensions;
       const targetW = 24;
       const unitScale = targetW / Math.max(8, dims.w);
 
-      const lod1 = buildMidLodMesh(dims, item.grid.wallColor, facadeTex);
+      const lod1 = buildMidLodMesh(dims, item.grid.wallColor, facadeTex, sideTex, backTex, roofTex);
       const lod2 = buildFarLodMesh(dims, item.grid.wallColor);
 
       const tpl = {

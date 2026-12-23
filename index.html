@@ -174,10 +174,20 @@
       <!-- Блок для шага 3 -->
       <div class="ctrl-section hidden" data-for="view3d">
         <h2>Параметры 3D-здания</h2>
+        <label class="select-ctrl">
+          <span>Типовое додумывание (стиль)</span>
+          <select id="archStyleSelect">
+            <option value="auto" selected>Автоопределение по фото</option>
+            <option value="panel">Панелька / хрущёвка</option>
+            <option value="stalinka">Сталинка / классика</option>
+            <option value="brick">Кирпичный дом</option>
+            <option value="modern">Стекло-бетон (башня)</option>
+          </select>
+        </label>
         <label class="range-ctrl">
-          <span>Глубина здания (воксели)</span>
-          <span id="depthVal">22</span>
-          <input id="depthSlider" type="range" min="6" max="56" step="1" value="22">
+          <span>Глубина корпуса (воксели)</span>
+          <span id="depthVal">54</span>
+          <input id="depthSlider" type="range" min="12" max="96" step="2" value="54">
         </label>
         <label class="select-ctrl">
           <span>Тип крыши</span>
@@ -305,6 +315,7 @@
 
   <script src="src/homography.js"></script>
   <script src="src/discretize.js"></script>
+  <script src="src/arch_style.js"></script>
   <script src="src/voxel3d.js"></script>
   <script src="src/city.js"></script>
   <script src="src/demo.js"></script>

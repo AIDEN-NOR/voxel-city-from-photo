@@ -438,6 +438,7 @@ window.VoxelApp = window.VoxelApp || {};
     const recessDepth = opts.recessDepth !== undefined ? opts.recessDepth : 4;
     const archProtrusion = opts.archProtrusion !== undefined ? opts.archProtrusion : 2;
     const treeOffset = opts.treeOffset !== undefined ? opts.treeOffset : 10;
+    const archStyle = opts.archStyle || 'panel';
     const useUltraSharp = !!(opts.ultraSharp && opts.facadeTexture);
 
     const safeRecess = Math.min(Math.max(0, Math.round(recessDepth)), Math.max(1, D - 4));
@@ -760,6 +761,87 @@ window.VoxelApp = window.VoxelApp || {};
         blocks.windows.add(relief.glassMesh);
       }
       reliefQuads = relief.quadCount;
+
+      // 360° додумывание: задний фасад (-Z) и торцы (±X) в выбранном архитектурном стиле
+      if (opts.backTexture) {
+        const backGeo = new THREE.PlaneGeometry(W, H);
+        const backMat = new THREE.MeshStandardMaterial({
+          map: opts.backTexture,
+          roughness: 0.85,
+          metalness: 0.04
+        });
+        const backMesh = new THREE.Mesh(backGeo, backMat);
+        backMesh.position.set(0, H * 0.5, -D * 0.5 - 0.04);
+        backMesh.rotation.y = Math.PI;
+        backMesh.receiveShadow = true;
+        blocks.walls.add(backMesh);
+      }
+
+      if (opts.sideTexture) {
+        const sideGeo = new THREE.PlaneGeometry(D, H);
+        const sideMat = new THREE.MeshStandardMaterial({
+          map: opts.sideTexture,
+          roughness: 0.86,
+          metalness: 0.04
+        });
+        const rightMesh = new THREE.Mesh(sideGeo, sideMat);
+        rightMesh.position.set(W * 0.5 + 0.04, H * 0.5, 0);
+        rightMesh.rotation.y = Math.PI / 2;
+        rightMesh.receiveShadow = true;
+
+        const leftMesh = new THREE.Mesh(sideGeo.clone(), sideMat);
+        leftMesh.position.set(-W * 0.5 - 0.04, H * 0.5, 0);
+        leftMesh.rotation.y = -Math.PI / 2;
+        leftMesh.receiveShadow = true;
+
+        blocks.walls.add(rightMesh, leftMesh);
+      }
+    }
+
+    // 3D-надстройки на крыше по архитектурному стилю (лифтовые будки, вентшахты, дымоходы)
+    const roofBaseY = H + (roofType === 'parapet' ? 1 : 0);
+    if (archStyle === 'panel' || archStyle === 'modern') {
+      const techMat = new THREE.MeshStandardMaterial({
+        color: (clampByte(wc.r * 0.82) << 16) | (clampByte(wc.g * 0.82) << 8) | clampByte(wc.b * 0.84),
+        roughness: 0.88
+      });
+      const darkMat = new THREE.MeshStandardMaterial({ color: 0x3b424b, roughness: 0.9 });
+      const pw = Math.max(4, Math.round(W * 0.14));
+      const pd = Math.max(4, Math.round(D * 0.24));
+      const ph = Math.max(3, Math.round(H * 0.065));
+
+      // Лифтовая/техническая надстройка
+      const pent = new THREE.Mesh(new THREE.BoxGeometry(pw, ph, pd), techMat);
+      pent.position.set(-W * 0.18, roofBaseY + ph * 0.5, -D * 0.06);
+      pent.castShadow = castShadows;
+      pent.receiveShadow = true;
+      blocks.roof.add(pent);
+
+      // Вентшахты / блоки кондиционеров
+      const v1 = new THREE.Mesh(new THREE.BoxGeometry(pw * 0.45, ph * 0.55, pd * 0.45), darkMat);
+      v1.position.set(W * 0.22, roofBaseY + ph * 0.275, -D * 0.1);
+      v1.castShadow = castShadows;
+      blocks.roof.add(v1);
+
+      const v2 = new THREE.Mesh(new THREE.BoxGeometry(pw * 0.35, ph * 0.45, pd * 0.35), techMat);
+      v2.position.set(W * 0.06, roofBaseY + ph * 0.225, D * 0.12);
+      v2.castShadow = castShadows;
+      blocks.roof.add(v2);
+    } else if (archStyle === 'stalinka' || archStyle === 'brick') {
+      // Дымоходы / печные трубы на кровле
+      const chimMat = new THREE.MeshStandardMaterial({
+        color: (clampByte(wc.r * 0.72) << 16) | (clampByte(wc.g * 0.68) << 8) | clampByte(wc.b * 0.65),
+        roughness: 0.9
+      });
+      const chW = Math.max(2, Math.round(W * 0.05));
+      const chH = Math.max(4, Math.round(H * 0.075));
+      const topOffset = (roofType === 'gable' || roofType === 'hip') ? roofExtra * 0.72 : 1;
+      [-0.24, 0.24].forEach((fx) => {
+        const chim = new THREE.Mesh(new THREE.BoxGeometry(chW, chH, chW), chimMat);
+        chim.position.set(W * fx, H + topOffset + chH * 0.4, 0);
+        chim.castShadow = castShadows;
+        blocks.roof.add(chim);
+      });
     }
 
     // Отдельные 3D-модели деревьев перед зданием
@@ -781,19 +863,26 @@ window.VoxelApp = window.VoxelApp || {};
     };
   }
 
-  function buildMidLodMesh(dimensions, wallColor, facadeTexture) {
+  function buildMidLodMesh(dimensions, wallColor, facadeTexture, sideTexture, backTexture, roofTexture) {
     const { w, h, d } = dimensions;
     const geo = new THREE.BoxGeometry(w, h, d);
     const sideHex = (clampByte(wallColor.r) << 16) | (clampByte(wallColor.g) << 8) | clampByte(wallColor.b);
     const roofHex = (clampByte(wallColor.r * 0.62) << 16) | (clampByte(wallColor.g * 0.58) << 8) | clampByte(wallColor.b * 0.55);
 
-    const sideMat = new THREE.MeshStandardMaterial({ color: sideHex, roughness: 0.88 });
-    const roofMat = new THREE.MeshStandardMaterial({ color: roofHex, roughness: 0.92 });
+    const sideMat = sideTexture
+      ? new THREE.MeshStandardMaterial({ map: sideTexture, roughness: 0.86 })
+      : new THREE.MeshStandardMaterial({ color: sideHex, roughness: 0.88 });
+    const roofMat = roofTexture
+      ? new THREE.MeshStandardMaterial({ map: roofTexture, roughness: 0.92 })
+      : new THREE.MeshStandardMaterial({ color: roofHex, roughness: 0.92 });
     const frontMat = facadeTexture
       ? new THREE.MeshStandardMaterial({ map: facadeTexture, roughness: 0.80 })
       : sideMat;
+    const backMat = backTexture
+      ? new THREE.MeshStandardMaterial({ map: backTexture, roughness: 0.84 })
+      : frontMat;
 
-    const mats = [sideMat, sideMat, roofMat, sideMat, frontMat, sideMat];
+    const mats = [sideMat, sideMat, roofMat, sideMat, frontMat, backMat];
     const mesh = new THREE.Mesh(geo, mats);
     mesh.position.y = h * 0.5;
     mesh.castShadow = true;

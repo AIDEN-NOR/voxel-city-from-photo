@@ -2,7 +2,7 @@
   'use strict';
 
   const $ = (id) => document.getElementById(id);
-  const { Homography, Discretize, Voxel3D, City, Demo } = ns;
+  const { Homography, Discretize, ArchStyle, Voxel3D, City, Demo } = ns;
 
   const CORNER_COLORS = ['#ef4444', '#f59e0b', '#10b981', '#3b82f6'];
   const TYPE_OVERLAY_COLORS = {
@@ -50,7 +50,8 @@
     overrideH: 0,
 
     // Параметры шага 3
-    depth: 22,
+    archStyleMode: 'auto',
+    depth: 54,
     roofType: 'parapet',
     ultraSharp: true,
     recessDepth: 4,
@@ -540,22 +541,37 @@
       ? Discretize.createInpaintedFacadeCanvas(state.rectifiedCanvas, state.grid)
       : null;
 
-    let facadeTex = null;
-    if (state.ultraSharp && state.cleanedFacadeCanvas && window.THREE) {
-      facadeTex = new THREE.CanvasTexture(state.cleanedFacadeCanvas);
-      facadeTex.encoding = THREE.sRGBEncoding;
-      facadeTex.anisotropy = state.scene3d.getMaxAnisotropy();
-    }
+    // Типовое додумывание стиля (панелька / сталинка / кирпич / башня)
+    const detected = ArchStyle.detectArchStyle(state.grid);
+    const activeStyle = state.archStyleMode === 'auto' ? detected.style : state.archStyleMode;
+    const styleDef = ArchStyle.getStyleDefaults(activeStyle);
+
+    const makeTex = (cv) => {
+      if (!cv || !window.THREE) return null;
+      const t = new THREE.CanvasTexture(cv);
+      t.encoding = THREE.sRGBEncoding;
+      t.anisotropy = state.scene3d.getMaxAnisotropy();
+      return t;
+    };
+
+    const facadeTex = state.ultraSharp ? makeTex(state.cleanedFacadeCanvas) : null;
+    const sideTex = state.ultraSharp ? makeTex(ArchStyle.createSideWallCanvas(state.grid, activeStyle, detected.floors)) : null;
+    const backTex = (state.ultraSharp && state.cleanedFacadeCanvas)
+      ? makeTex(ArchStyle.createBackFacadeCanvas(state.cleanedFacadeCanvas))
+      : null;
 
     const res = state.scene3d.buildBuilding(state.grid, {
       depth: state.depth,
       roofType: state.roofType,
+      archStyle: activeStyle,
       sideWindows: state.sideWindows,
       recessDepth: state.recessDepth,
       archProtrusion: state.archProtrusion,
       treeOffset: state.treeOffset,
       ultraSharp: state.ultraSharp,
-      facadeTexture: facadeTex
+      facadeTexture: facadeTex,
+      sideTexture: sideTex,
+      backTexture: backTex
     });
 
     const errEl = $('threeError');
@@ -574,14 +590,14 @@
 
     if (resetCam) state.scene3d.resetCamera();
 
-    const modeInfo = state.ultraSharp
-      ? `2K-рельеф фасада: <strong>${state.cleanedFacadeCanvas.width}×${state.cleanedFacadeCanvas.height}px</strong>`
-      : `Вокселей корпуса: <strong>${res.solidCount + res.glassCount}</strong>`;
+    const styleTitle = state.archStyleMode === 'auto'
+      ? `${styleDef.label} (авто, ~${detected.floors.length} эт.)`
+      : styleDef.label;
 
     $('voxelStats').innerHTML =
+      `Стиль: <strong>${styleTitle}</strong><br>` +
       `Габариты 3D: <strong>${res.dimensions.w} × ${res.dimensions.h} × ${res.dimensions.d}</strong><br>` +
-      `${modeInfo}<br>` +
-      `Отдельных 3D-деревьев: <strong>${res.treeCount}</strong> (${res.treeVoxels} вокс.)`;
+      `Отдельных 3D-деревьев: <strong>${res.treeCount}</strong>`;
   }
 
   // --- Шаг 4: Библиотека зданий и Район с LOD ---
@@ -610,6 +626,7 @@
       },
       depth: state.depth,
       roofType: state.roofType,
+      archStyle: state.archStyleMode,
       sideWindows: state.sideWindows,
       recessDepth: state.recessDepth,
       archProtrusion: state.archProtrusion,
@@ -704,8 +721,9 @@
         name: preset.name,
         thumbUrl: preset.canvas.toDataURL('image/jpeg', 0.75),
         grid,
-        depth: preset.depth,
+        depth: Math.max(preset.depth, Math.round(gw * 0.55)),
         roofType: preset.roofType,
+        archStyle: kind === 'office' ? 'modern' : (kind === 'classic' ? 'stalinka' : 'brick'),
         sideWindows: true,
         recessDepth: 3,
         archProtrusion: 1,
@@ -1005,6 +1023,22 @@
     gridCv.addEventListener('pointercancel', stopPaint);
 
     // Шаг 3
+    $('archStyleSelect').addEventListener('change', (e) => {
+      state.archStyleMode = e.target.value;
+      if (state.archStyleMode !== 'auto') {
+        const def = ArchStyle.getStyleDefaults(state.archStyleMode);
+        state.roofType = def.roofType;
+        $('roofTypeSelect').value = state.roofType;
+        if (state.grid) {
+          const recD = Math.min(96, Math.max(16, Math.round(state.grid.width * def.depthRatio)));
+          state.depth = recD;
+          $('depthSlider').value = recD;
+          $('depthVal').textContent = recD;
+        }
+      }
+      rebuild3D(false);
+    });
+
     $('depthSlider').addEventListener('input', (e) => {
       state.depth = parseInt(e.target.value, 10);
       $('depthVal').textContent = state.depth;
