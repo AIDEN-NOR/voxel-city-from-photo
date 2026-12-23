@@ -1,0 +1,808 @@
+(function (ns) {
+  'use strict';
+
+  const $ = (id) => document.getElementById(id);
+  const { Homography, Discretize, Voxel3D, Demo } = ns;
+
+  const CORNER_COLORS = ['#ef4444', '#f59e0b', '#10b981', '#3b82f6'];
+  const TYPE_OVERLAY_COLORS = {
+    0: null,
+    1: null,
+    2: 'rgba(45, 130, 216, 0.35)',
+    3: 'rgba(146, 78, 34, 0.45)',
+    4: 'rgba(194, 65, 50, 0.38)'
+  };
+
+  const state = {
+    step: 'corners', // 'corners' | 'grid' | 'view3d'
+    srcCanvas: null,
+    srcImageData: null,
+    srcW: 0,
+    srcH: 0,
+    corners: [], // 4 точки в координатах исходного фото [{x, y}]
+    aspect: 0.78,
+
+    // Параметры шага 2
+    resolution: 48,
+    winSens: 26,
+    shadowComp: 0.75,
+    cutSky: true,
+    skyTol: 42,
+    quantize: true,
+    brushType: 0,
+    brushSize: 1,
+    showPhotoUnderlay: false,
+    showTypeOverlay: true,
+
+    rectifiedCanvas: null,
+    rectifiedImageData: null,
+    grid: null,
+    manualOverrides: null,
+    overrideW: 0,
+    overrideH: 0,
+
+    // Параметры шага 3
+    depth: 12,
+    roofType: 'parapet',
+    sideWindows: true,
+    autoRotate: false,
+    scene3d: null,
+    cameraInitialized: false,
+
+    // Интерактив
+    draggingCorner: -1,
+    photoViewport: { x: 0, y: 0, w: 1, h: 1, scale: 1 },
+    gridViewport: { x: 0, y: 0, cell: 10, w: 1, h: 1 },
+    isPainting: false,
+    paintErase: false
+  };
+
+  // --- Загрузка исходного изображения ---
+  function loadSourceImage(imgOrCanvas, customCorners) {
+    // Ограничиваем рабочую копию фото по длинной стороне до 1600px для скорости
+    const maxDim = 1600;
+    const iw = imgOrCanvas.width;
+    const ih = imgOrCanvas.height;
+    const scale = Math.min(1, maxDim / Math.max(iw, ih));
+    const sw = Math.max(16, Math.round(iw * scale));
+    const sh = Math.max(16, Math.round(ih * scale));
+
+    const c = document.createElement('canvas');
+    c.width = sw;
+    c.height = sh;
+    const ctx = c.getContext('2d', { willReadFrequently: true });
+    ctx.drawImage(imgOrCanvas, 0, 0, sw, sh);
+
+    state.srcCanvas = c;
+    state.srcImageData = ctx.getImageData(0, 0, sw, sh);
+    state.srcW = sw;
+    state.srcH = sh;
+
+    if (customCorners && customCorners.length === 4) {
+      state.corners = customCorners.map(p => ({ x: p.x * scale, y: p.y * scale }));
+    } else {
+      resetCornersToDefault();
+    }
+
+    state.manualOverrides = null;
+    state.cameraInitialized = false;
+    autoSetAspect();
+    renderPhotoCanvas();
+    updateRectifiedPreview();
+
+    if (state.step === 'grid') {
+      recomputeGrid();
+    } else if (state.step === 'view3d') {
+      recomputeGrid();
+      rebuild3D(true);
+    }
+  }
+
+  function resetCornersToDefault() {
+    const padX = state.srcW * 0.16;
+    const padY = state.srcH * 0.12;
+    state.corners = [
+      { x: padX, y: padY },
+      { x: state.srcW - padX, y: padY },
+      { x: state.srcW - padX, y: state.srcH - padY },
+      { x: padX, y: state.srcH - padY }
+    ];
+  }
+
+  function autoSetAspect() {
+    const est = Homography.estimateAspectRatio(state.corners);
+    state.aspect = Math.round(est * 50) / 50;
+    $('aspectSlider').value = state.aspect;
+    $('aspectVal').textContent = state.aspect.toFixed(2);
+  }
+
+  // --- Переключение шагов ---
+  function setStep(nextStep) {
+    state.step = nextStep;
+    document.querySelectorAll('.step-btn').forEach(btn => {
+      btn.classList.toggle('active', btn.dataset.step === nextStep);
+    });
+    document.querySelectorAll('.stage-view').forEach(v => {
+      v.classList.toggle('active', v.id === 'view-' + nextStep);
+    });
+    document.querySelectorAll('.ctrl-section[data-for]').forEach(sec => {
+      sec.classList.toggle('hidden', sec.dataset.for !== nextStep);
+    });
+
+    if (nextStep === 'corners') {
+      renderPhotoCanvas();
+      updateRectifiedPreview();
+    } else if (nextStep === 'grid') {
+      recomputeGrid();
+      renderGridCanvas();
+    } else if (nextStep === 'view3d') {
+      recomputeGrid();
+      rebuild3D(!state.cameraInitialized);
+      state.cameraInitialized = true;
+      setTimeout(() => state.scene3d && state.scene3d.resize(), 0);
+    }
+  }
+
+  // --- Шаг 1: Отрисовка фото, 4 углов, перспективной сетки и лупы ---
+  function renderPhotoCanvas() {
+    const cv = $('photoCanvas');
+    const dpr = window.devicePixelRatio || 1;
+    const cw = cv.clientWidth || 600;
+    const ch = cv.clientHeight || 400;
+    if (cv.width !== Math.round(cw * dpr) || cv.height !== Math.round(ch * dpr)) {
+      cv.width = Math.round(cw * dpr);
+      cv.height = Math.round(ch * dpr);
+    }
+    const ctx = cv.getContext('2d');
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, cw, ch);
+
+    if (!state.srcCanvas) return;
+
+    const pad = 20;
+    const scale = Math.min((cw - pad * 2) / state.srcW, (ch - pad * 2) / state.srcH);
+    const dw = state.srcW * scale;
+    const dh = state.srcH * scale;
+    const ox = (cw - dw) * 0.5;
+    const oy = (ch - dh) * 0.5;
+    state.photoViewport = { x: ox, y: oy, w: dw, h: dh, scale };
+
+    ctx.drawImage(state.srcCanvas, ox, oy, dw, dh);
+
+    const toScreen = (p) => ({ x: ox + p.x * scale, y: oy + p.y * scale });
+    const pts = state.corners.map(toScreen);
+
+    // Затемнение области вне выбранного фасада
+    ctx.save();
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.36)';
+    ctx.beginPath();
+    ctx.rect(ox, oy, dw, dh);
+    ctx.moveTo(pts[0].x, pts[0].y);
+    ctx.lineTo(pts[3].x, pts[3].y);
+    ctx.lineTo(pts[2].x, pts[2].y);
+    ctx.lineTo(pts[1].x, pts[1].y);
+    ctx.closePath();
+    ctx.fill('evenodd');
+    ctx.restore();
+
+    // Перспективная сетка 6x6 внутри 4 углов (для точного выравнивания по окнам)
+    const unitPts = [{ x: 0, y: 0 }, { x: 1, y: 0 }, { x: 1, y: 1 }, { x: 0, y: 1 }];
+    const H = Homography.computeHomography(unitPts, pts);
+    if (H) {
+      ctx.save();
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.45)';
+      ctx.lineWidth = 1;
+      const divs = 6;
+      for (let i = 1; i < divs; i++) {
+        const t = i / divs;
+        const a = Homography.projectPoint(H, t, 0);
+        const b = Homography.projectPoint(H, t, 1);
+        ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke();
+
+        const c = Homography.projectPoint(H, 0, t);
+        const d = Homography.projectPoint(H, 1, t);
+        ctx.beginPath(); ctx.moveTo(c.x, c.y); ctx.lineTo(d.x, d.y); ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    // Контур четырёхугольника
+    ctx.save();
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(pts[0].x, pts[0].y);
+    for (let i = 1; i < 4; i++) ctx.lineTo(pts[i].x, pts[i].y);
+    ctx.closePath();
+    ctx.stroke();
+    ctx.restore();
+
+    // Маркеры углов
+    pts.forEach((p, idx) => {
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, 11, 0, Math.PI * 2);
+      ctx.fillStyle = CORNER_COLORS[idx];
+      ctx.fill();
+      ctx.lineWidth = 2.5;
+      ctx.strokeStyle = '#ffffff';
+      ctx.stroke();
+
+      ctx.fillStyle = '#ffffff';
+      ctx.font = 'bold 12px system-ui, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(String(idx + 1), p.x, p.y + 0.5);
+      ctx.restore();
+    });
+
+    // Лупа при перетаскивании угла
+    if (state.draggingCorner >= 0) {
+      const cp = state.corners[state.draggingCorner];
+      const r = 56;
+      const lx = r + 16;
+      const ly = r + 16;
+      const zoom = 2.6;
+
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(lx, ly, r, 0, Math.PI * 2);
+      ctx.clip();
+      ctx.fillStyle = '#111';
+      ctx.fillRect(lx - r, ly - r, r * 2, r * 2);
+      const srcBox = (r * 2) / zoom;
+      ctx.drawImage(
+        state.srcCanvas,
+        cp.x - srcBox / 2, cp.y - srcBox / 2, srcBox, srcBox,
+        lx - r, ly - r, r * 2, r * 2
+      );
+      // Перекрестие
+      ctx.strokeStyle = CORNER_COLORS[state.draggingCorner];
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(lx - 14, ly); ctx.lineTo(lx + 14, ly);
+      ctx.moveTo(lx, ly - 14); ctx.lineTo(lx, ly + 14);
+      ctx.stroke();
+      ctx.restore();
+
+      ctx.beginPath();
+      ctx.arc(lx, ly, r, 0, Math.PI * 2);
+      ctx.lineWidth = 2.5;
+      ctx.strokeStyle = '#ffffff';
+      ctx.stroke();
+    }
+  }
+
+  function updateRectifiedPreview() {
+    if (!state.srcImageData) return;
+    const maxPreview = 260;
+    const pw = state.aspect >= 1 ? maxPreview : Math.max(32, Math.round(maxPreview * state.aspect));
+    const ph = state.aspect >= 1 ? Math.max(32, Math.round(maxPreview / state.aspect)) : maxPreview;
+
+    const res = Homography.rectifyImage(state.srcImageData, state.corners, pw, ph);
+    if (!res) return;
+
+    const prev = $('rectifiedPreview');
+    prev.width = pw;
+    prev.height = ph;
+    prev.getContext('2d').putImageData(res.imageData, 0, 0);
+  }
+
+  // --- Шаг 2: Дискретизация и отрисовка сетки ---
+  function computeGridDims() {
+    const N = state.resolution;
+    if (state.aspect >= 1) {
+      return { w: N, h: Math.max(8, Math.round(N / state.aspect)) };
+    }
+    return { w: Math.max(8, Math.round(N * state.aspect)), h: N };
+  }
+
+  function recomputeGrid() {
+    if (!state.srcImageData) return;
+    const { w: gw, h: gh } = computeGridDims();
+
+    // Рабочее выпрямленное изображение (в 4 раза детальнее сетки для чистого усреднения)
+    const rw = Math.min(480, gw * 4);
+    const rh = Math.min(480, gh * 4);
+    const rectRes = Homography.rectifyImage(state.srcImageData, state.corners, rw, rh);
+    if (!rectRes) return;
+
+    state.rectifiedImageData = rectRes.imageData;
+    const rc = document.createElement('canvas');
+    rc.width = rw;
+    rc.height = rh;
+    rc.getContext('2d').putImageData(rectRes.imageData, 0, 0);
+    state.rectifiedCanvas = rc;
+
+    if (!state.manualOverrides || state.overrideW !== gw || state.overrideH !== gh) {
+      state.manualOverrides = new Int8Array(gw * gh).fill(-1);
+      state.overrideW = gw;
+      state.overrideH = gh;
+    }
+
+    state.grid = Discretize.discretizeFacade(
+      state.rectifiedImageData,
+      gw,
+      gh,
+      {
+        winSens: state.winSens,
+        shadowComp: state.shadowComp,
+        cutSky: state.cutSky,
+        skyTol: state.skyTol,
+        quantize: state.quantize
+      },
+      state.manualOverrides
+    );
+
+    updateGridStats();
+  }
+
+  function updateGridStats() {
+    if (!state.grid) return;
+    const counts = [0, 0, 0, 0, 0];
+    for (let i = 0; i < state.grid.types.length; i++) counts[state.grid.types[i]]++;
+    $('gridStats').innerHTML =
+      `Сетка: <strong>${state.grid.width} × ${state.grid.height}</strong><br>` +
+      `Стена: <strong>${counts[1]}</strong> · Окна: <strong>${counts[2]}</strong> · ` +
+      `Двери: <strong>${counts[3]}</strong> · Крыша: <strong>${counts[4]}</strong> · ` +
+      `Пусто: <strong>${counts[0]}</strong>`;
+  }
+
+  function renderGridCanvas() {
+    const cv = $('gridCanvas');
+    const dpr = window.devicePixelRatio || 1;
+    const cw = cv.clientWidth || 600;
+    const ch = cv.clientHeight || 400;
+    if (cv.width !== Math.round(cw * dpr) || cv.height !== Math.round(ch * dpr)) {
+      cv.width = Math.round(cw * dpr);
+      cv.height = Math.round(ch * dpr);
+    }
+    const ctx = cv.getContext('2d');
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, cw, ch);
+
+    if (!state.grid) return;
+    const { width: gw, height: gh, types, colors } = state.grid;
+
+    const pad = 24;
+    const cell = Math.max(2, Math.floor(Math.min((cw - pad * 2) / gw, (ch - pad * 2) / gh)));
+    const dw = gw * cell;
+    const dh = gh * cell;
+    const ox = Math.floor((cw - dw) * 0.5);
+    const oy = Math.floor((ch - dh) * 0.5);
+    state.gridViewport = { x: ox, y: oy, cell, w: dw, h: dh };
+
+    // Шахматный фон для пустых клеток
+    ctx.fillStyle = '#2b333d';
+    ctx.fillRect(ox, oy, dw, dh);
+    ctx.fillStyle = '#36404d';
+    const chk = Math.max(6, Math.floor(cell / 2));
+    for (let y = 0; y < dh; y += chk) {
+      for (let x = 0; x < dw; x += chk) {
+        if (((x / chk + y / chk) | 0) % 2 === 0) {
+          ctx.fillRect(ox + x, oy + y, Math.min(chk, dw - x), Math.min(chk, dh - y));
+        }
+      }
+    }
+
+    if (state.showPhotoUnderlay && state.rectifiedCanvas) {
+      ctx.drawImage(state.rectifiedCanvas, ox, oy, dw, dh);
+    }
+
+    for (let gy = 0; gy < gh; gy++) {
+      for (let gx = 0; gx < gw; gx++) {
+        const i = gy * gw + gx;
+        const t = types[i];
+        const px = ox + gx * cell;
+        const py = oy + gy * cell;
+
+        if (t !== 0 && !state.showPhotoUnderlay) {
+          const r = colors[i * 3];
+          const g = colors[i * 3 + 1];
+          const b = colors[i * 3 + 2];
+          ctx.fillStyle = `rgb(${r},${g},${b})`;
+          ctx.fillRect(px, py, cell, cell);
+        }
+
+        if (state.showTypeOverlay) {
+          if (t === 0 && state.showPhotoUnderlay) {
+            ctx.fillStyle = 'rgba(0, 0, 0, 0.58)';
+            ctx.fillRect(px, py, cell, cell);
+          } else if (TYPE_OVERLAY_COLORS[t]) {
+            ctx.fillStyle = TYPE_OVERLAY_COLORS[t];
+            ctx.fillRect(px, py, cell, cell);
+          }
+        }
+      }
+    }
+
+    // Сетка линий, если клетки достаточно крупные
+    if (cell >= 6) {
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.12)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      for (let x = 0; x <= gw; x++) {
+        ctx.moveTo(ox + x * cell + 0.5, oy);
+        ctx.lineTo(ox + x * cell + 0.5, oy + dh);
+      }
+      for (let y = 0; y <= gh; y++) {
+        ctx.moveTo(ox, oy + y * cell + 0.5);
+        ctx.lineTo(ox + dw, oy + y * cell + 0.5);
+      }
+      ctx.stroke();
+    }
+  }
+
+  function applyBrushAtClient(clientX, clientY, isErase) {
+    if (!state.grid || !state.manualOverrides) return;
+    const cv = $('gridCanvas');
+    const rect = cv.getBoundingClientRect();
+    const { x: ox, y: oy, cell } = state.gridViewport;
+    const gx = Math.floor((clientX - rect.left - ox) / cell);
+    const gy = Math.floor((clientY - rect.top - oy) / cell);
+    const gw = state.grid.width;
+    const gh = state.grid.height;
+    if (gx < 0 || gx >= gw || gy < 0 || gy >= gh) return;
+
+    const half = Math.floor((state.brushSize - 1) / 2);
+    const val = isErase ? -1 : state.brushType;
+    let changed = false;
+
+    for (let dy = 0; dy < state.brushSize; dy++) {
+      for (let dx = 0; dx < state.brushSize; dx++) {
+        const tx = gx - half + dx;
+        const ty = gy - half + dy;
+        if (tx >= 0 && tx < gw && ty >= 0 && ty < gh) {
+          const i = ty * gw + tx;
+          if (state.manualOverrides[i] !== val) {
+            state.manualOverrides[i] = val;
+            changed = true;
+          }
+        }
+      }
+    }
+
+    if (changed) {
+      state.grid = Discretize.discretizeFacade(
+        state.rectifiedImageData,
+        gw,
+        gh,
+        {
+          winSens: state.winSens,
+          shadowComp: state.shadowComp,
+          cutSky: state.cutSky,
+          skyTol: state.skyTol,
+          quantize: state.quantize
+        },
+        state.manualOverrides
+      );
+      updateGridStats();
+      renderGridCanvas();
+    }
+  }
+
+  // --- Шаг 3: Построение 3D ---
+  function rebuild3D(resetCam) {
+    if (!state.grid) return;
+    if (!state.scene3d) {
+      state.scene3d = new Voxel3D.VoxelScene($('threeContainer'));
+    }
+    const res = state.scene3d.buildBuilding(state.grid, {
+      depth: state.depth,
+      roofType: state.roofType,
+      sideWindows: state.sideWindows
+    });
+
+    const errEl = $('threeError');
+    if (!res.ok) {
+      errEl.textContent = res.error;
+      errEl.classList.remove('hidden');
+      return;
+    }
+    errEl.classList.add('hidden');
+    state.scene3d.setAutoRotate(state.autoRotate);
+    if (resetCam) state.scene3d.resetCamera();
+
+    $('voxelStats').innerHTML =
+      `Габариты 3D: <strong>${res.dimensions.w} × ${res.dimensions.h} × ${res.dimensions.d}</strong> вокселей<br>` +
+      `Поверхностных вокселей: <strong>${res.solidCount + res.glassCount}</strong> ` +
+      `(стены/крыша: ${res.solidCount}, стекло: ${res.glassCount})`;
+  }
+
+  // --- Экспорт JSON ---
+  function buildExportPayload() {
+    if (!state.grid) recomputeGrid();
+    if (!state.grid) return null;
+    const { width, height, types, colors, wallColor } = state.grid;
+    const typeRows = [];
+    const colorRows = [];
+    const toHex = (r, g, b) =>
+      '#' + ((1 << 24) + (r << 16) + (g << 8) + b).toString(16).slice(1);
+
+    for (let y = 0; y < height; y++) {
+      let tRow = '';
+      const cRow = [];
+      for (let x = 0; x < width; x++) {
+        const i = y * width + x;
+        const t = types[i];
+        tRow += String(t);
+        cRow.push(t === 0 ? null : toHex(colors[i * 3], colors[i * 3 + 1], colors[i * 3 + 2]));
+      }
+      typeRows.push(tRow);
+      colorRows.push(cRow);
+    }
+
+    return {
+      version: 1,
+      format: 'voxel-building-facade',
+      width,
+      height,
+      depth: state.depth,
+      roofType: state.roofType,
+      legend: { '0': 'empty', '1': 'wall', '2': 'window', '3': 'door', '4': 'roof' },
+      wallColor: [wallColor.r, wallColor.g, wallColor.b],
+      types: typeRows,
+      colors: colorRows
+    };
+  }
+
+  // --- События UI ---
+  function bindEvents() {
+    // Навигация по шагам
+    document.querySelectorAll('.step-btn').forEach(btn => {
+      btn.addEventListener('click', () => setStep(btn.dataset.step));
+    });
+    document.querySelectorAll('.next-step-btn').forEach(btn => {
+      btn.addEventListener('click', () => setStep(btn.dataset.goto));
+    });
+
+    // Загрузка файла и drag & drop
+    const handleFile = (file) => {
+      if (!file || !file.type.startsWith('image/')) return;
+      const reader = new FileReader();
+      reader.onload = () => {
+        const img = new Image();
+        img.onload = () => {
+          loadSourceImage(img);
+          setStep('corners');
+        };
+        img.src = reader.result;
+      };
+      reader.readAsDataURL(file);
+    };
+
+    $('fileInput').addEventListener('change', (e) => {
+      handleFile(e.target.files[0]);
+      e.target.value = '';
+    });
+
+    const dz = $('dropZone');
+    dz.addEventListener('dragover', (e) => { e.preventDefault(); dz.classList.add('dragover'); });
+    dz.addEventListener('dragleave', () => dz.classList.remove('dragover'));
+    dz.addEventListener('drop', (e) => {
+      e.preventDefault();
+      dz.classList.remove('dragover');
+      if (e.dataTransfer.files[0]) handleFile(e.dataTransfer.files[0]);
+    });
+
+    $('demoBtn').addEventListener('click', () => {
+      const demo = Demo.createDemoPhoto();
+      loadSourceImage(demo.canvas, demo.suggestedCorners);
+      setStep('corners');
+    });
+
+    // Перетаскивание 4 углов на photoCanvas
+    const photoCv = $('photoCanvas');
+    photoCv.addEventListener('pointerdown', (e) => {
+      const rect = photoCv.getBoundingClientRect();
+      const mx = e.clientX - rect.left;
+      const my = e.clientY - rect.top;
+      const { x: ox, y: oy, scale } = state.photoViewport;
+
+      let best = -1, bestDist = 26;
+      state.corners.forEach((p, idx) => {
+        const sx = ox + p.x * scale;
+        const sy = oy + p.y * scale;
+        const d = Math.hypot(mx - sx, my - sy);
+        if (d < bestDist) { bestDist = d; best = idx; }
+      });
+
+      if (best >= 0) {
+        state.draggingCorner = best;
+        photoCv.setPointerCapture(e.pointerId);
+        renderPhotoCanvas();
+      }
+    });
+
+    photoCv.addEventListener('pointermove', (e) => {
+      if (state.draggingCorner < 0) return;
+      const rect = photoCv.getBoundingClientRect();
+      const { x: ox, y: oy, scale } = state.photoViewport;
+      const ix = (e.clientX - rect.left - ox) / scale;
+      const iy = (e.clientY - rect.top - oy) / scale;
+      state.corners[state.draggingCorner] = {
+        x: Math.max(0, Math.min(state.srcW, ix)),
+        y: Math.max(0, Math.min(state.srcH, iy))
+      };
+      renderPhotoCanvas();
+      updateRectifiedPreview();
+    });
+
+    const stopCornerDrag = () => {
+      if (state.draggingCorner >= 0) {
+        state.draggingCorner = -1;
+        renderPhotoCanvas();
+        updateRectifiedPreview();
+      }
+    };
+    photoCv.addEventListener('pointerup', stopCornerDrag);
+    photoCv.addEventListener('pointercancel', stopCornerDrag);
+
+    $('resetCornersBtn').addEventListener('click', () => {
+      resetCornersToDefault();
+      autoSetAspect();
+      renderPhotoCanvas();
+      updateRectifiedPreview();
+    });
+
+    $('autoAspectBtn').addEventListener('click', () => {
+      autoSetAspect();
+      updateRectifiedPreview();
+    });
+
+    $('aspectSlider').addEventListener('input', (e) => {
+      state.aspect = parseFloat(e.target.value);
+      $('aspectVal').textContent = state.aspect.toFixed(2);
+      updateRectifiedPreview();
+    });
+
+    // Контролы шага 2 (сетка)
+    $('resSlider').addEventListener('input', (e) => {
+      state.resolution = parseInt(e.target.value, 10);
+      $('resVal').textContent = state.resolution;
+      recomputeGrid();
+      renderGridCanvas();
+    });
+
+    $('winSensSlider').addEventListener('input', (e) => {
+      state.winSens = parseInt(e.target.value, 10);
+      $('winSensVal').textContent = state.winSens;
+      recomputeGrid();
+      renderGridCanvas();
+    });
+
+    $('shadowCompSlider').addEventListener('input', (e) => {
+      const pct = parseInt(e.target.value, 10);
+      state.shadowComp = pct / 100;
+      $('shadowCompVal').textContent = pct + '%';
+      recomputeGrid();
+      renderGridCanvas();
+    });
+
+    $('cutSkyCheck').addEventListener('change', (e) => {
+      state.cutSky = e.target.checked;
+      $('skyTolWrap').classList.toggle('hidden', !state.cutSky);
+      recomputeGrid();
+      renderGridCanvas();
+    });
+
+    $('skyTolSlider').addEventListener('input', (e) => {
+      state.skyTol = parseInt(e.target.value, 10);
+      $('skyTolVal').textContent = state.skyTol;
+      recomputeGrid();
+      renderGridCanvas();
+    });
+
+    $('quantizeCheck').addEventListener('change', (e) => {
+      state.quantize = e.target.checked;
+      recomputeGrid();
+      renderGridCanvas();
+    });
+
+    // Кисть
+    document.querySelectorAll('.brush-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        state.brushType = parseInt(btn.dataset.brush, 10);
+        document.querySelectorAll('.brush-btn').forEach(b => b.classList.toggle('active', b === btn));
+      });
+    });
+
+    $('brushSize').addEventListener('change', (e) => {
+      state.brushSize = parseInt(e.target.value, 10);
+    });
+
+    $('showPhotoUnderlay').addEventListener('change', (e) => {
+      state.showPhotoUnderlay = e.target.checked;
+      renderGridCanvas();
+    });
+
+    $('showTypeOverlay').addEventListener('change', (e) => {
+      state.showTypeOverlay = e.target.checked;
+      renderGridCanvas();
+    });
+
+    $('clearEditsBtn').addEventListener('click', () => {
+      if (state.manualOverrides) state.manualOverrides.fill(-1);
+      recomputeGrid();
+      renderGridCanvas();
+    });
+
+    const gridCv = $('gridCanvas');
+    gridCv.addEventListener('contextmenu', (e) => e.preventDefault());
+    gridCv.addEventListener('pointerdown', (e) => {
+      state.isPainting = true;
+      state.paintErase = (e.button === 2);
+      gridCv.setPointerCapture(e.pointerId);
+      applyBrushAtClient(e.clientX, e.clientY, state.paintErase);
+    });
+    gridCv.addEventListener('pointermove', (e) => {
+      if (!state.isPainting) return;
+      applyBrushAtClient(e.clientX, e.clientY, state.paintErase);
+    });
+    const stopPaint = () => { state.isPainting = false; };
+    gridCv.addEventListener('pointerup', stopPaint);
+    gridCv.addEventListener('pointercancel', stopPaint);
+
+    // Контролы шага 3 (3D)
+    $('depthSlider').addEventListener('input', (e) => {
+      state.depth = parseInt(e.target.value, 10);
+      $('depthVal').textContent = state.depth;
+      rebuild3D(false);
+    });
+
+    $('roofTypeSelect').addEventListener('change', (e) => {
+      state.roofType = e.target.value;
+      rebuild3D(false);
+    });
+
+    $('sideWindowsCheck').addEventListener('change', (e) => {
+      state.sideWindows = e.target.checked;
+      rebuild3D(false);
+    });
+
+    $('autoRotateCheck').addEventListener('change', (e) => {
+      state.autoRotate = e.target.checked;
+      if (state.scene3d) state.scene3d.setAutoRotate(state.autoRotate);
+    });
+
+    $('resetCamBtn').addEventListener('click', () => {
+      if (state.scene3d) state.scene3d.resetCamera();
+    });
+
+    // Экспорт
+    $('downloadJsonBtn').addEventListener('click', () => {
+      const payload = buildExportPayload();
+      if (!payload) return;
+      const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `voxel-building-${payload.width}x${payload.height}.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+      $('exportStatus').textContent = 'Файл JSON сохранён.';
+    });
+
+    $('copyJsonBtn').addEventListener('click', async () => {
+      const payload = buildExportPayload();
+      if (!payload) return;
+      try {
+        await navigator.clipboard.writeText(JSON.stringify(payload));
+        $('exportStatus').textContent = 'JSON скопирован в буфер обмена.';
+      } catch (_) {
+        $('exportStatus').textContent = 'Нет доступа к буферу — используйте «Скачать JSON».';
+      }
+    });
+
+    window.addEventListener('resize', () => {
+      if (state.step === 'corners') renderPhotoCanvas();
+      else if (state.step === 'grid') renderGridCanvas();
+      else if (state.step === 'view3d' && state.scene3d) state.scene3d.resize();
+    });
+  }
+
+  // --- Старт ---
+  bindEvents();
+  const demo = Demo.createDemoPhoto();
+  loadSourceImage(demo.canvas, demo.suggestedCorners);
+})(window.VoxelApp);

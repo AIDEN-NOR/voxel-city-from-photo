@@ -1,0 +1,200 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Фото → Воксельное здание (Этап 1)</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <h1>Фото → Воксельный город</h1>
+      <span class="badge">Этап 1 · Реконструкция здания</span>
+    </div>
+    <nav class="steps" aria-label="Этапы обработки">
+      <button class="step-btn active" data-step="corners">1. Фото и 4 угла</button>
+      <button class="step-btn" data-step="grid">2. Сетка и маска</button>
+      <button class="step-btn" data-step="view3d">3. 3D-здание</button>
+    </nav>
+    <div class="top-actions">
+      <label class="btn primary">
+        Загрузить фото
+        <input id="fileInput" type="file" accept="image/*" hidden>
+      </label>
+      <button id="demoBtn" class="btn">Тестовое фото</button>
+    </div>
+  </header>
+
+  <main class="workspace">
+    <!-- Левая область: интерактивный холст -->
+    <section class="stage-panel">
+      <!-- Шаг 1: Фото и 4 угла -->
+      <div id="view-corners" class="stage-view active">
+        <div class="canvas-wrap" id="dropZone">
+          <canvas id="photoCanvas"></canvas>
+          <div class="stage-hint" id="cornersHint">
+            Перетащите 4 цветных маркера на углы фасада. Внутренняя сетка должна совпасть с рядами окон и вертикалями стен.
+          </div>
+        </div>
+      </div>
+
+      <!-- Шаг 2: Выпрямленный фасад и дискретная сетка -->
+      <div id="view-grid" class="stage-view">
+        <div class="grid-stage-toolbar">
+          <div class="brush-group" role="group" aria-label="Кисть разметки">
+            <span class="tb-label">Кисть:</span>
+            <button class="brush-btn active" data-brush="0"><i class="sw sw-0"></i>Пусто</button>
+            <button class="brush-btn" data-brush="1"><i class="sw sw-1"></i>Стена</button>
+            <button class="brush-btn" data-brush="2"><i class="sw sw-2"></i>Окно</button>
+            <button class="brush-btn" data-brush="3"><i class="sw sw-3"></i>Дверь</button>
+            <button class="brush-btn" data-brush="4"><i class="sw sw-4"></i>Крыша</button>
+          </div>
+          <div class="brush-group">
+            <label class="inline-ctrl">Размер
+              <select id="brushSize">
+                <option value="1">1×1</option>
+                <option value="2">2×2</option>
+                <option value="3">3×3</option>
+              </select>
+            </label>
+            <label class="inline-ctrl">
+              <input id="showPhotoUnderlay" type="checkbox"> Показать фото
+            </label>
+            <label class="inline-ctrl">
+              <input id="showTypeOverlay" type="checkbox" checked> Подсветка типов
+            </label>
+            <button id="clearEditsBtn" class="btn small">Сбросить правки</button>
+          </div>
+        </div>
+        <div class="canvas-wrap grid-wrap">
+          <canvas id="gridCanvas"></canvas>
+          <div class="stage-hint" id="gridHint">
+            ЛКМ — нарисовать выбранный тип клетки, ПКМ — стереть ручную правку (вернуть автоопределение).
+          </div>
+        </div>
+      </div>
+
+      <!-- Шаг 3: 3D-сцена -->
+      <div id="view-view3d" class="stage-view">
+        <div class="canvas-wrap view3d-wrap">
+          <div id="threeContainer"></div>
+          <div id="threeError" class="three-error hidden"></div>
+          <div class="stage-hint">
+            ЛКМ — вращение, ПКМ — сдвиг, колесо мыши — масштаб.
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Правая панель: параметры и экспорт -->
+    <aside class="sidebar">
+      <!-- Блок для шага 1 -->
+      <div class="ctrl-section" data-for="corners">
+        <h2>Перспектива (4 угла)</h2>
+        <p class="muted">Отметьте границы фасада по часовой стрелке: верх-лево (1), верх-право (2), низ-право (3), низ-лево (4).</p>
+        <div class="btn-row">
+          <button id="resetCornersBtn" class="btn">Сбросить углы</button>
+          <button id="autoAspectBtn" class="btn">Авто-пропорции</button>
+        </div>
+        <label class="range-ctrl">
+          <span>Пропорции фасада (Ш / В)</span>
+          <span id="aspectVal">0.75</span>
+          <input id="aspectSlider" type="range" min="0.3" max="2.5" step="0.02" value="0.75">
+        </label>
+        <div class="mini-preview-box">
+          <div class="mini-title">Выпрямленный фасад (превью)</div>
+          <canvas id="rectifiedPreview"></canvas>
+        </div>
+        <button class="btn primary full next-step-btn" data-goto="grid">Перейти к сетке →</button>
+      </div>
+
+      <!-- Блок для шага 2 -->
+      <div class="ctrl-section hidden" data-for="grid">
+        <h2>Дискретизация фасада</h2>
+        <label class="range-ctrl">
+          <span>Разрешение (длинная сторона)</span>
+          <span id="resVal">48</span>
+          <input id="resSlider" type="range" min="16" max="96" step="2" value="48">
+        </label>
+        <label class="range-ctrl">
+          <span>Чувствительность окон</span>
+          <span id="winSensVal">26</span>
+          <input id="winSensSlider" type="range" min="8" max="65" step="1" value="26">
+        </label>
+        <label class="range-ctrl">
+          <span>Компенсация теней</span>
+          <span id="shadowCompVal">75%</span>
+          <input id="shadowCompSlider" type="range" min="0" max="100" step="5" value="75">
+        </label>
+        <label class="check-ctrl">
+          <input id="cutSkyCheck" type="checkbox" checked>
+          <span>Отсекать небо/фон по верхнему краю</span>
+        </label>
+        <label class="range-ctrl" id="skyTolWrap">
+          <span>Порог отсечения фона</span>
+          <span id="skyTolVal">42</span>
+          <input id="skyTolSlider" type="range" min="15" max="110" step="1" value="42">
+        </label>
+        <label class="check-ctrl">
+          <input id="quantizeCheck" type="checkbox" checked>
+          <span>Смягчить палитру (воксельный вид)</span>
+        </label>
+        <div class="stats-box" id="gridStats"></div>
+        <button class="btn primary full next-step-btn" data-goto="view3d">Построить 3D-здание →</button>
+      </div>
+
+      <!-- Блок для шага 3 -->
+      <div class="ctrl-section hidden" data-for="view3d">
+        <h2>Параметры 3D-здания</h2>
+        <label class="range-ctrl">
+          <span>Глубина здания (воксели)</span>
+          <span id="depthVal">12</span>
+          <input id="depthSlider" type="range" min="4" max="32" step="1" value="12">
+        </label>
+        <label class="select-ctrl">
+          <span>Тип крыши</span>
+          <select id="roofTypeSelect">
+            <option value="parapet" selected>Плоская с парапетом</option>
+            <option value="flat">Плоская</option>
+            <option value="gable">Двускатная</option>
+            <option value="hip">Вальмовая</option>
+          </select>
+        </label>
+        <label class="check-ctrl">
+          <input id="sideWindowsCheck" type="checkbox" checked>
+          <span>Боковые и задние окна по этажам</span>
+        </label>
+        <label class="check-ctrl">
+          <input id="autoRotateCheck" type="checkbox">
+          <span>Плавное вращение камеры</span>
+        </label>
+        <div class="btn-row">
+          <button id="resetCamBtn" class="btn">Сбросить камеру</button>
+        </div>
+        <div class="stats-box" id="voxelStats"></div>
+      </div>
+
+      <!-- Общий блок экспорта -->
+      <div class="ctrl-section export-section">
+        <h2>Экспорт сетки</h2>
+        <div class="btn-row">
+          <button id="downloadJsonBtn" class="btn">Скачать JSON</button>
+          <button id="copyJsonBtn" class="btn">Копировать JSON</button>
+        </div>
+        <div id="exportStatus" class="muted small-msg"></div>
+      </div>
+    </aside>
+  </main>
+
+  <!-- Three.js UMD (работает и по file://, и через локальный сервер) -->
+  <script src="https://cdn.jsdelivr.net/npm/three@0.147.0/build/three.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/three@0.147.0/examples/js/controls/OrbitControls.js"></script>
+
+  <script src="src/homography.js"></script>
+  <script src="src/discretize.js"></script>
+  <script src="src/voxel3d.js"></script>
+  <script src="src/demo.js"></script>
+  <script src="src/app.js"></script>
+</body>
+</html>
