@@ -126,14 +126,14 @@
       <div class="ctrl-section hidden" data-for="grid">
         <h2>Дискретизация и чёткость</h2>
         <label class="range-ctrl">
-          <span>Разрешение (длинная сторона)</span>
-          <span id="resVal">80</span>
-          <input id="resSlider" type="range" min="24" max="160" step="4" value="80">
+          <span>Разрешение сетки (до 280)</span>
+          <span id="resVal">120</span>
+          <input id="resSlider" type="range" min="24" max="280" step="8" value="120">
         </label>
         <label class="range-ctrl">
-          <span>Резкость фасада</span>
-          <span id="sharpVal">90%</span>
-          <input id="sharpSlider" type="range" min="0" max="180" step="10" value="90">
+          <span>Резкость фасада (2K)</span>
+          <span id="sharpVal">110%</span>
+          <input id="sharpSlider" type="range" min="0" max="220" step="10" value="110">
         </label>
         <label class="range-ctrl">
           <span>Чувствительность окон</span>
@@ -175,8 +175,8 @@
         <h2>Параметры 3D-здания</h2>
         <label class="range-ctrl">
           <span>Глубина здания (воксели)</span>
-          <span id="depthVal">16</span>
-          <input id="depthSlider" type="range" min="6" max="40" step="1" value="16">
+          <span id="depthVal">22</span>
+          <input id="depthSlider" type="range" min="6" max="56" step="1" value="22">
         </label>
         <label class="select-ctrl">
           <span>Тип крыши</span>
@@ -188,8 +188,8 @@
           </select>
         </label>
         <label class="check-ctrl">
-          <input id="hdOverlayCheck" type="checkbox">
-          <span>HD-текстура фасада поверх вокселей</span>
+          <input id="ultraSharpCheck" type="checkbox" checked>
+          <span>Ультра-чёткость (2K-фасад на 3D-рельефе)</span>
         </label>
         <label class="check-ctrl">
           <input id="recessCheck" type="checkbox" checked>

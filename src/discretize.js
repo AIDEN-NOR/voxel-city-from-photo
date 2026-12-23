@@ -3,8 +3,6 @@ window.VoxelApp = window.VoxelApp || {};
 (function (ns) {
   'use strict';
 
-  // Типы клеток:
-  // 0 = пусто, 1 = стена, 2 = окно, 3 = дверь, 4 = крыша
   const TYPE_EMPTY = 0;
   const TYPE_WALL = 1;
   const TYPE_WINDOW = 2;
@@ -25,15 +23,19 @@ window.VoxelApp = window.VoxelApp || {};
   }
 
   /**
-   * Применяет Unsharp Mask (повышение локальной резкости) к выпрямленному ImageData
-   * перед дискретизацией, чтобы окна, карнизы и балконы оставались чёткими.
+   * Повышает чёткость и микроконтраст выпрямленного ImageData (Unsharp Mask + лёгкий S-контраст),
+   * чтобы текстура фасада и дискретные воксели были максимально резкими.
    */
-  function sharpenImageData(src, amount) {
-    if (!amount || amount <= 0.01) return src;
+  function enhanceImageData(src, sharpAmount, contrastBoost) {
+    const doSharp = sharpAmount && sharpAmount > 0.01;
+    const doContrast = contrastBoost && Math.abs(contrastBoost - 1) > 0.01;
+    if (!doSharp && !doContrast) return src;
+
     const w = src.width, h = src.height;
     const s = src.data;
     const out = new ImageData(w, h);
     const d = out.data;
+    const cFactor = contrastBoost || 1;
 
     for (let y = 0; y < h; y++) {
       const ym = y > 0 ? y - 1 : 0;
@@ -49,8 +51,14 @@ window.VoxelApp = window.VoxelApp || {};
         const ib = (yp * w + x) * 4;
 
         for (let c = 0; c < 3; c++) {
-          const avg = (s[il + c] + s[ir + c] + s[it + c] + s[ib + c]) * 0.25;
-          const val = s[i + c] + (s[i + c] - avg) * amount;
+          let val = s[i + c];
+          if (doSharp) {
+            const avg = (s[il + c] + s[ir + c] + s[it + c] + s[ib + c]) * 0.25;
+            val = val + (val - avg) * sharpAmount;
+          }
+          if (doContrast) {
+            val = (val - 128) * cFactor + 128;
+          }
           d[i + c] = clampByte(val);
         }
         d[i + 3] = 255;
@@ -60,7 +68,7 @@ window.VoxelApp = window.VoxelApp || {};
   }
 
   /**
-   * Вычисляет локальную среднюю яркость (разделимое размытие) только по непустым клеткам.
+   * Разделимое размытие яркости только по непустым клеткам (для компенсации теней).
    */
   function maskedBoxBlur(values, mask, W, H, radius) {
     const tmp = new Float32Array(W * H);
@@ -96,9 +104,6 @@ window.VoxelApp = window.VoxelApp || {};
     return out;
   }
 
-  /**
-   * Оценивает доминирующий цвет стены по центральной части фасада.
-   */
   function estimateWallColor(colors, lumas, W, H) {
     const samples = [];
     const x0 = Math.floor(W * 0.12), x1 = Math.ceil(W * 0.88);
@@ -140,10 +145,6 @@ window.VoxelApp = window.VoxelApp || {};
     return Math.min(255, Math.max(0, Math.round(v / step) * step));
   }
 
-  /**
-   * Убирает мелкие изолированные пятна окон (шум от веток, кондиционеров, фактуры),
-   * оставляя связные области не меньше minArea клеток.
-   */
   function filterSmallWindowComponents(types, W, H, minArea) {
     if (minArea <= 1) return;
     const total = W * H;
@@ -186,15 +187,12 @@ window.VoxelApp = window.VoxelApp || {};
   }
 
   /**
-   * Дискретизирует выпрямленное изображение ImageData в сетку W x H с типами и цветами.
+   * Дискретизирует уже улучшенное выпрямленное ImageData в сетку W x H с типами и цветами.
    */
   function discretizeFacade(rectifiedImageData, gridW, gridH, opts, manualOverrides) {
-    const sharpness = opts.sharpness !== undefined ? opts.sharpness : 0.8;
-    const srcData = sharpness > 0.01 ? sharpenImageData(rectifiedImageData, sharpness) : rectifiedImageData;
-
-    const rw = srcData.width;
-    const rh = srcData.height;
-    const data = srcData.data;
+    const rw = rectifiedImageData.width;
+    const rh = rectifiedImageData.height;
+    const data = rectifiedImageData.data;
 
     const total = gridW * gridH;
     const colors = new Uint8Array(total * 3);
@@ -231,10 +229,10 @@ window.VoxelApp = window.VoxelApp || {};
       }
     }
 
-    // 2. Оценка доминирующего цвета стены
+    // 2. Доминирующий цвет стены
     const wallColor = estimateWallColor(rawColors, lumas, gridW, gridH);
 
-    // 3. Опциональное отсечение неба/фона по верхнему краю
+    // 3. Отсечение неба/фона по верхнему краю
     if (opts.cutSky) {
       const visited = new Uint8Array(total);
       const queue = [];
@@ -277,7 +275,7 @@ window.VoxelApp = window.VoxelApp || {};
       }
     }
 
-    // 4. Компенсация теней и поиск окон (с фильтром зелени деревьев)
+    // 4. Компенсация теней и поиск окон (улучшенный фильтр зелёной и жёлто-оливковой листвы)
     const solidMask = new Uint8Array(total);
     for (let i = 0; i < total; i++) solidMask[i] = types[i] !== TYPE_EMPTY ? 1 : 0;
 
@@ -294,9 +292,10 @@ window.VoxelApp = window.VoxelApp || {};
         const r = rawColors[i * 3];
         const g = rawColors[i * 3 + 1];
         const b = rawColors[i * 3 + 2];
-        // Листва деревьев (зелёный/оливковый заметно выше синего и не ниже красного)
-        const isGreenish = (g - b > 14 && g >= r - 6);
-        if (isGreenish) continue;
+        // Зелёная, оливковая и осенняя жёлто-зелёная листва (синий заметно ниже зелёного и красного)
+        const isGreenLeaf = (g - b > 14 && g >= r - 12);
+        const isOliveYellowLeaf = (g - b > 22 && r - b > 24 && Math.abs(r - g) < 28);
+        if (isGreenLeaf || isOliveYellowLeaf) continue;
       }
 
       const localDiff = localBg[i] - lumas[i];
@@ -307,8 +306,9 @@ window.VoxelApp = window.VoxelApp || {};
       }
     }
 
-    // 5. Очистка мелкого шума окон (чтобы ветки и фактура не превращались в «дырявый сыр»)
-    const minWinArea = opts.cleanNoise ? Math.max(2, Math.round((Math.max(gridW, gridH) / 48) * 3)) : 1;
+    // 5. Очистка мелкого шума окон
+    const scaleFactor = Math.max(1, Math.max(gridW, gridH) / 48);
+    const minWinArea = opts.cleanNoise ? Math.max(3, Math.round(scaleFactor * scaleFactor * 2.2)) : 1;
     filterSmallWindowComponents(types, gridW, gridH, minWinArea);
 
     // 6. Двери: тёмные области, касающиеся нижнего ряда фасада
@@ -341,7 +341,7 @@ window.VoxelApp = window.VoxelApp || {};
       }
     }
 
-    // 7. Применение ручных правок кистью
+    // 7. Ручные правки кистью
     if (manualOverrides && manualOverrides.length === total) {
       for (let i = 0; i < total; i++) {
         if (manualOverrides[i] >= 0) {
@@ -350,7 +350,7 @@ window.VoxelApp = window.VoxelApp || {};
       }
     }
 
-    // 8. Финальные цвета вокселей
+    // 8. Финальные цвета
     for (let i = 0; i < total; i++) {
       let r = rawColors[i * 3];
       let g = rawColors[i * 3 + 1];
@@ -381,6 +381,7 @@ window.VoxelApp = window.VoxelApp || {};
     TYPE_WINDOW,
     TYPE_DOOR,
     TYPE_ROOF,
+    enhanceImageData,
     discretizeFacade
   };
 })(window.VoxelApp);

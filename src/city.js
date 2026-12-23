@@ -175,18 +175,22 @@ window.VoxelApp = window.VoxelApp || {};
       const rng = mulberry32(seed);
 
       // 1. Готовим 3 уровня LOD для каждого уникального здания из библиотеки
+      const maxAniso = this.renderer ? this.renderer.capabilities.getMaxAnisotropy() : 4;
       const templates = buildingItems.map((item) => {
         let facadeTex = null;
         if (item.facadeCanvas) {
           facadeTex = new THREE.CanvasTexture(item.facadeCanvas);
           facadeTex.encoding = THREE.sRGBEncoding;
-          facadeTex.anisotropy = 4;
+          facadeTex.anisotropy = maxAniso;
         }
 
         const built0 = buildVoxelBuildingGroup(item.grid, {
           depth: item.depth,
           roofType: item.roofType,
           sideWindows: item.sideWindows,
+          recessDepth: item.recessDepth !== undefined ? item.recessDepth : 1,
+          ultraSharp: item.ultraSharp !== false,
+          facadeTexture: facadeTex,
           castShadows: true
         });
         const dims = built0.dimensions;

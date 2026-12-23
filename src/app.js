@@ -24,8 +24,8 @@
     aspect: 0.78,
 
     // Параметры шага 2
-    resolution: 80,
-    sharpness: 0.9,
+    resolution: 120,
+    sharpness: 1.1,
     winSens: 28,
     shadowComp: 0.75,
     cleanNoise: true,
@@ -38,6 +38,9 @@
     showPhotoUnderlay: false,
     showTypeOverlay: true,
 
+    rectDirty: true,
+    sharpDirty: true,
+    rawRectifiedImageData: null,
     rectifiedCanvas: null,
     rectifiedImageData: null,
     grid: null,
@@ -46,9 +49,9 @@
     overrideH: 0,
 
     // Параметры шага 3
-    depth: 16,
+    depth: 22,
     roofType: 'parapet',
-    hdOverlay: false,
+    ultraSharp: true,
     recessDepth: 1,
     sideWindows: true,
     autoRotate: false,
@@ -86,7 +89,7 @@
 
   // --- Загрузка исходного изображения ---
   function loadSourceImage(imgOrCanvas, customCorners, name) {
-    const maxDim = 1800;
+    const maxDim = 2560;
     const iw = imgOrCanvas.width;
     const ih = imgOrCanvas.height;
     const scale = Math.min(1, maxDim / Math.max(iw, ih));
@@ -113,6 +116,8 @@
 
     state.manualOverrides = null;
     state.cameraInitialized = false;
+    state.rectDirty = true;
+    state.sharpDirty = true;
     autoSetAspect();
     renderPhotoCanvas();
     updateRectifiedPreview();
@@ -332,17 +337,37 @@
     if (!state.srcImageData) return;
     const { w: gw, h: gh } = computeGridDims();
 
-    const rw = Math.min(640, Math.max(320, gw * 4));
-    const rh = Math.min(640, Math.max(320, gh * 4));
-    const rectRes = Homography.rectifyImage(state.srcImageData, state.corners, rw, rh);
-    if (!rectRes) return;
+    // 1. Выпрямляем в высоком разрешении (до 1600px по длинной стороне) только при изменении углов/пропорций
+    if (state.rectDirty || !state.rawRectifiedImageData) {
+      const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+      const quadMax = Math.max(
+        dist(state.corners[0], state.corners[1]),
+        dist(state.corners[3], state.corners[2]),
+        dist(state.corners[0], state.corners[3]),
+        dist(state.corners[1], state.corners[2])
+      );
+      const targetMax = Math.min(1600, Math.max(768, Math.round(quadMax)));
+      const rw = state.aspect >= 1 ? targetMax : Math.max(128, Math.round(targetMax * state.aspect));
+      const rh = state.aspect >= 1 ? Math.max(128, Math.round(targetMax / state.aspect)) : targetMax;
 
-    state.rectifiedImageData = rectRes.imageData;
-    const rc = document.createElement('canvas');
-    rc.width = rw;
-    rc.height = rh;
-    rc.getContext('2d').putImageData(rectRes.imageData, 0, 0);
-    state.rectifiedCanvas = rc;
+      const rectRes = Homography.rectifyImage(state.srcImageData, state.corners, rw, rh);
+      if (!rectRes) return;
+      state.rawRectifiedImageData = rectRes.imageData;
+      state.rectDirty = false;
+      state.sharpDirty = true;
+    }
+
+    // 2. Повышение резкости и микроконтраста (пересчитывается при изменении резкости)
+    if (state.sharpDirty || !state.rectifiedImageData) {
+      const enhanced = Discretize.enhanceImageData(state.rawRectifiedImageData, state.sharpness, 1.06);
+      state.rectifiedImageData = enhanced;
+      const rc = document.createElement('canvas');
+      rc.width = enhanced.width;
+      rc.height = enhanced.height;
+      rc.getContext('2d').putImageData(enhanced, 0, 0);
+      state.rectifiedCanvas = rc;
+      state.sharpDirty = false;
+    }
 
     if (!state.manualOverrides || state.overrideW !== gw || state.overrideH !== gh) {
       state.manualOverrides = new Int8Array(gw * gh).fill(-1);
@@ -505,10 +530,10 @@
     }
 
     let facadeTex = null;
-    if (state.hdOverlay && state.rectifiedCanvas && window.THREE) {
+    if (state.ultraSharp && state.rectifiedCanvas && window.THREE) {
       facadeTex = new THREE.CanvasTexture(state.rectifiedCanvas);
       facadeTex.encoding = THREE.sRGBEncoding;
-      facadeTex.anisotropy = 4;
+      facadeTex.anisotropy = state.scene3d.getMaxAnisotropy();
     }
 
     const res = state.scene3d.buildBuilding(state.grid, {
@@ -516,7 +541,7 @@
       roofType: state.roofType,
       sideWindows: state.sideWindows,
       recessDepth: state.recessDepth,
-      hdOverlay: state.hdOverlay,
+      ultraSharp: state.ultraSharp,
       facadeTexture: facadeTex
     });
 
@@ -530,10 +555,13 @@
     state.scene3d.setAutoRotate(state.autoRotate);
     if (resetCam) state.scene3d.resetCamera();
 
+    const modeInfo = state.ultraSharp
+      ? `2K-рельеф фасада: <strong>${state.rectifiedCanvas.width}×${state.rectifiedCanvas.height}px</strong> (${res.reliefQuads} граней)`
+      : `Поверхностных вокселей: <strong>${res.solidCount + res.glassCount}</strong>`;
+
     $('voxelStats').innerHTML =
-      `Габариты 3D: <strong>${res.dimensions.w} × ${res.dimensions.h} × ${res.dimensions.d}</strong> вокселей<br>` +
-      `Поверхностных вокселей: <strong>${res.solidCount + res.glassCount}</strong> ` +
-      `(стены/крыша: ${res.solidCount}, стекло: ${res.glassCount})`;
+      `Габариты 3D: <strong>${res.dimensions.w} × ${res.dimensions.h} × ${res.dimensions.d}</strong><br>` +
+      modeInfo;
   }
 
   // --- Шаг 4: Библиотека зданий и Район с LOD ---
@@ -561,6 +589,8 @@
       depth: state.depth,
       roofType: state.roofType,
       sideWindows: state.sideWindows,
+      recessDepth: state.recessDepth,
+      ultraSharp: state.ultraSharp,
       facadeCanvas: fc
     };
   }
@@ -737,6 +767,7 @@
         x: Math.max(0, Math.min(state.srcW, ix)),
         y: Math.max(0, Math.min(state.srcH, iy))
       };
+      state.rectDirty = true;
       renderPhotoCanvas();
       updateRectifiedPreview();
     });
@@ -754,18 +785,21 @@
     $('resetCornersBtn').addEventListener('click', () => {
       resetCornersToDefault();
       autoSetAspect();
+      state.rectDirty = true;
       renderPhotoCanvas();
       updateRectifiedPreview();
     });
 
     $('autoAspectBtn').addEventListener('click', () => {
       autoSetAspect();
+      state.rectDirty = true;
       updateRectifiedPreview();
     });
 
     $('aspectSlider').addEventListener('input', (e) => {
       state.aspect = parseFloat(e.target.value);
       $('aspectVal').textContent = state.aspect.toFixed(2);
+      state.rectDirty = true;
       updateRectifiedPreview();
     });
 
@@ -782,6 +816,7 @@
       const pct = parseInt(e.target.value, 10);
       state.sharpness = pct / 100;
       $('sharpVal').textContent = pct + '%';
+      state.sharpDirty = true;
       refreshGrid();
     });
 
@@ -879,8 +914,8 @@
       rebuild3D(false);
     });
 
-    $('hdOverlayCheck').addEventListener('change', (e) => {
-      state.hdOverlay = e.target.checked;
+    $('ultraSharpCheck').addEventListener('change', (e) => {
+      state.ultraSharp = e.target.checked;
       rebuild3D(false);
     });
 
