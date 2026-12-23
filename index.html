@@ -50,6 +50,7 @@
             <button class="brush-btn" data-brush="2"><i class="sw sw-2"></i>Окно</button>
             <button class="brush-btn" data-brush="3"><i class="sw sw-3"></i>Дверь</button>
             <button class="brush-btn" data-brush="4"><i class="sw sw-4"></i>Крыша</button>
+            <button class="brush-btn" data-brush="5"><i class="sw sw-5"></i>Дерево</button>
           </div>
           <div class="brush-group">
             <label class="inline-ctrl">Размер
@@ -151,7 +152,7 @@
         </label>
         <label class="check-ctrl">
           <input id="ignoreFoliageCheck" type="checkbox" checked>
-          <span>Не вырезать зелень (деревья) в окна</span>
+          <span>Отделять деревья в 3D-модели (очищать фасад)</span>
         </label>
         <label class="check-ctrl">
           <input id="cutSkyCheck" type="checkbox" checked>
@@ -212,6 +213,19 @@
         <div class="btn-row">
           <button id="resetCamBtn" class="btn">Сбросить камеру</button>
         </div>
+        <h3 class="subhead">Блоки 3D-модели</h3>
+        <div class="blocks-grid">
+          <label class="check-ctrl"><input id="blkWalls" type="checkbox" checked><span>Стены / корпус</span></label>
+          <label class="check-ctrl"><input id="blkWindows" type="checkbox" checked><span>Окна</span></label>
+          <label class="check-ctrl"><input id="blkProt" type="checkbox" checked><span>Балконы и выступы</span></label>
+          <label class="check-ctrl"><input id="blkRoof" type="checkbox" checked><span>Крыша</span></label>
+          <label class="check-ctrl"><input id="blkTrees" type="checkbox" checked><span>Деревья (отдельные 3D)</span></label>
+        </div>
+        <label class="range-ctrl">
+          <span>Отступ деревьев от фасада</span>
+          <span id="treeOffVal">10</span>
+          <input id="treeOffSlider" type="range" min="2" max="28" step="1" value="10">
+        </label>
         <div class="stats-box" id="voxelStats"></div>
         <button id="addToDistrictBtn" class="btn primary full">+ Добавить в библиотеку района</button>
         <button class="btn full next-step-btn" data-goto="city">Открыть район (LOD) →</button>

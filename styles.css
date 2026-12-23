@@ -250,6 +250,7 @@ body {
 .sw-2 { background: #2d82d8; }
 .sw-3 { background: #7a4b2a; }
 .sw-4 { background: #b84a39; }
+.sw-5 { background: #3b9c4a; }
 
 .inline-ctrl {
   display: inline-flex;
@@ -425,6 +426,17 @@ body {
   font-size: 13.5px;
   font-weight: 650;
   margin: 12px 0 4px;
+}
+
+.blocks-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 2px 8px;
+  margin-bottom: 8px;
+}
+.blocks-grid .check-ctrl {
+  margin-bottom: 5px;
+  font-size: 12.5px;
 }
 
 .library-list {

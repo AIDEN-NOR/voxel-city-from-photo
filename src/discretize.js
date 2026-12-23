@@ -3,11 +3,14 @@ window.VoxelApp = window.VoxelApp || {};
 (function (ns) {
   'use strict';
 
+  // Типы клеток:
+  // 0 = пусто, 1 = стена, 2 = окно, 3 = дверь, 4 = крыша, 5 = дерево/зелень
   const TYPE_EMPTY = 0;
   const TYPE_WALL = 1;
   const TYPE_WINDOW = 2;
   const TYPE_DOOR = 3;
   const TYPE_ROOF = 4;
+  const TYPE_TREE = 5;
 
   function clampByte(v) {
     return v < 0 ? 0 : (v > 255 ? 255 : Math.round(v));
@@ -22,10 +25,6 @@ window.VoxelApp = window.VoxelApp || {};
     return Math.sqrt(0.3 * dr * dr + 0.59 * dg * dg + 0.11 * db * db);
   }
 
-  /**
-   * Повышает чёткость и микроконтраст выпрямленного ImageData (Unsharp Mask + лёгкий S-контраст),
-   * чтобы текстура фасада и дискретные воксели были максимально резкими.
-   */
   function enhanceImageData(src, sharpAmount, contrastBoost) {
     const doSharp = sharpAmount && sharpAmount > 0.01;
     const doContrast = contrastBoost && Math.abs(contrastBoost - 1) > 0.01;
@@ -67,9 +66,6 @@ window.VoxelApp = window.VoxelApp || {};
     return out;
   }
 
-  /**
-   * Разделимое размытие яркости только по непустым клеткам (для компенсации теней).
-   */
   function maskedBoxBlur(values, mask, W, H, radius) {
     const tmp = new Float32Array(W * H);
     const tmpW = new Float32Array(W * H);
@@ -145,7 +141,7 @@ window.VoxelApp = window.VoxelApp || {};
     return Math.min(255, Math.max(0, Math.round(v / step) * step));
   }
 
-  function filterSmallWindowComponents(types, W, H, minArea) {
+  function filterSmallComponents(types, W, H, targetType, fallbackType, minArea) {
     if (minArea <= 1) return;
     const total = W * H;
     const visited = new Uint8Array(total);
@@ -153,7 +149,7 @@ window.VoxelApp = window.VoxelApp || {};
     const comp = [];
 
     for (let i = 0; i < total; i++) {
-      if (types[i] !== TYPE_WINDOW || visited[i]) continue;
+      if (types[i] !== targetType || visited[i]) continue;
       visited[i] = 1;
       stack.length = 0;
       comp.length = 0;
@@ -164,30 +160,188 @@ window.VoxelApp = window.VoxelApp || {};
         comp.push(cur);
         const cx = cur % W;
         const cy = (cur / W) | 0;
-        if (cx > 0 && types[cur - 1] === TYPE_WINDOW && !visited[cur - 1]) {
+        if (cx > 0 && types[cur - 1] === targetType && !visited[cur - 1]) {
           visited[cur - 1] = 1; stack.push(cur - 1);
         }
-        if (cx < W - 1 && types[cur + 1] === TYPE_WINDOW && !visited[cur + 1]) {
+        if (cx < W - 1 && types[cur + 1] === targetType && !visited[cur + 1]) {
           visited[cur + 1] = 1; stack.push(cur + 1);
         }
-        if (cy > 0 && types[cur - W] === TYPE_WINDOW && !visited[cur - W]) {
+        if (cy > 0 && types[cur - W] === targetType && !visited[cur - W]) {
           visited[cur - W] = 1; stack.push(cur - W);
         }
-        if (cy < H - 1 && types[cur + W] === TYPE_WINDOW && !visited[cur + W]) {
+        if (cy < H - 1 && types[cur + W] === targetType && !visited[cur + W]) {
           visited[cur + W] = 1; stack.push(cur + W);
         }
       }
 
       if (comp.length < minArea) {
         for (let k = 0; k < comp.length; k++) {
-          types[comp[k]] = TYPE_WALL;
+          types[comp[k]] = fallbackType;
         }
       }
     }
   }
 
   /**
-   * Дискретизирует уже улучшенное выпрямленное ImageData в сетку W x H с типами и цветами.
+   * Извлекает кластеры деревьев (связные области TYPE_TREE, объединяя близкие ветки)
+   * для генерации отдельных 3D-моделей деревьев перед зданием.
+   */
+  function extractTreeClusters(types, rawColors, W, H) {
+    const total = W * H;
+    const visited = new Uint8Array(total);
+    const rawClusters = [];
+    const stack = [];
+
+    for (let i = 0; i < total; i++) {
+      if (types[i] !== TYPE_TREE || visited[i]) continue;
+      visited[i] = 1;
+      stack.length = 0;
+      stack.push(i);
+
+      let minX = W, maxX = 0, minY = H, maxY = 0;
+      let sr = 0, sg = 0, sb = 0, cnt = 0;
+      const cells = [];
+
+      while (stack.length > 0) {
+        const cur = stack.pop();
+        const cx = cur % W;
+        const cy = (cur / W) | 0;
+        const yUp = H - 1 - cy;
+        if (cx < minX) minX = cx;
+        if (cx > maxX) maxX = cx;
+        if (yUp < minY) minY = yUp;
+        if (yUp > maxY) maxY = yUp;
+
+        sr += rawColors[cur * 3];
+        sg += rawColors[cur * 3 + 1];
+        sb += rawColors[cur * 3 + 2];
+        cnt++;
+        cells.push({ x: cx, y: yUp, r: rawColors[cur * 3], g: rawColors[cur * 3 + 1], b: rawColors[cur * 3 + 2] });
+
+        // 8-связность + небольшой зазор (2 клетки), чтобы ветки одного дерева не распадались
+        for (let dy = -2; dy <= 2; dy++) {
+          const ny = cy + dy;
+          if (ny < 0 || ny >= H) continue;
+          for (let dx = -2; dx <= 2; dx++) {
+            const nx = cx + dx;
+            if (nx < 0 || nx >= W) continue;
+            const ni = ny * W + nx;
+            if (types[ni] === TYPE_TREE && !visited[ni]) {
+              visited[ni] = 1;
+              stack.push(ni);
+            }
+          }
+        }
+      }
+
+      if (cnt >= 4) {
+        rawClusters.push({
+          minX, maxX, minY, maxY,
+          cx: (minX + maxX) * 0.5,
+          cy: (minY + maxY) * 0.5,
+          width: maxX - minX + 1,
+          height: maxY - minY + 1,
+          count: cnt,
+          avgColor: {
+            r: Math.round(sr / cnt),
+            g: Math.round(sg / cnt),
+            b: Math.round(sb / cnt)
+          },
+          cells
+        });
+      }
+    }
+    return rawClusters;
+  }
+
+  /**
+   * Создаёт очищенную 2K-текстуру фасада, где области деревьев (TYPE_TREE)
+   * закрашиваются (inpainting) ближайшими чистыми участками стены с того же этажа.
+   */
+  function createInpaintedFacadeCanvas(srcCanvas, grid) {
+    const rw = srcCanvas.width;
+    const rh = srcCanvas.height;
+    const outCanvas = document.createElement('canvas');
+    outCanvas.width = rw;
+    outCanvas.height = rh;
+    const ctx = outCanvas.getContext('2d', { willReadFrequently: true });
+    ctx.drawImage(srcCanvas, 0, 0);
+
+    const { width: W, height: H, types } = grid;
+    let hasTree = false;
+    for (let i = 0; i < types.length; i++) {
+      if (types[i] === TYPE_TREE) { hasTree = true; break; }
+    }
+    if (!hasTree) return outCanvas;
+
+    const srcData = ctx.getImageData(0, 0, rw, rh);
+    const s = srcData.data;
+    const outImg = ctx.createImageData(rw, rh);
+    const d = outImg.data;
+    d.set(s);
+
+    // Для каждой строки сетки находим ближайшую чистую клетку стены (не дерево и не пусто)
+    const cleanColFor = new Int16Array(W * H).fill(-1);
+    for (let gy = 0; gy < H; gy++) {
+      for (let gx = 0; gx < W; gx++) {
+        if (types[gy * W + gx] !== TYPE_TREE) continue;
+        let bestX = -1;
+        for (let rad = 1; rad < W; rad++) {
+          const lx = gx - rad;
+          const rx = gx + rad;
+          if (lx >= 0 && types[gy * W + lx] === TYPE_WALL) { bestX = lx; break; }
+          if (rx < W && types[gy * W + rx] === TYPE_WALL) { bestX = rx; break; }
+        }
+        cleanColFor[gy * W + gx] = bestX;
+      }
+    }
+
+    const wc = grid.wallColor;
+    for (let gy = 0; gy < H; gy++) {
+      const py0 = Math.floor((gy * rh) / H);
+      const py1 = Math.max(py0 + 1, Math.floor(((gy + 1) * rh) / H));
+      for (let gx = 0; gx < W; gx++) {
+        if (types[gy * W + gx] !== TYPE_TREE) continue;
+        const srcGx = cleanColFor[gy * W + gx];
+        const px0 = Math.floor((gx * rw) / W);
+        const px1 = Math.max(px0 + 1, Math.floor(((gx + 1) * rw) / W));
+
+        if (srcGx >= 0) {
+          const sx0 = Math.floor((srcGx * rw) / W);
+          const sx1 = Math.max(sx0 + 1, Math.floor(((srcGx + 1) * rw) / W));
+          const sw = Math.max(1, sx1 - sx0);
+          for (let y = py0; y < py1; y++) {
+            for (let x = px0; x < px1; x++) {
+              const sx = sx0 + ((x - px0) % sw);
+              const si = (y * rw + sx) * 4;
+              const di = (y * rw + x) * 4;
+              d[di] = s[si];
+              d[di + 1] = s[si + 1];
+              d[di + 2] = s[si + 2];
+              d[di + 3] = 255;
+            }
+          }
+        } else {
+          for (let y = py0; y < py1; y++) {
+            for (let x = px0; x < px1; x++) {
+              const di = (y * rw + x) * 4;
+              d[di] = wc.r;
+              d[di + 1] = wc.g;
+              d[di + 2] = wc.b;
+              d[di + 3] = 255;
+            }
+          }
+        }
+      }
+    }
+
+    ctx.putImageData(outImg, 0, 0);
+    return outCanvas;
+  }
+
+  /**
+   * Дискретизирует выпрямленное ImageData в сетку W x H с типами (включая TYPE_TREE),
+   * цветами (плюс восстановленными цветами стены за деревьями) и кластерами деревьев.
    */
   function discretizeFacade(rectifiedImageData, gridW, gridH, opts, manualOverrides) {
     const rw = rectifiedImageData.width;
@@ -275,29 +429,55 @@ window.VoxelApp = window.VoxelApp || {};
       }
     }
 
-    // 4. Компенсация теней и поиск окон (улучшенный фильтр зелёной и жёлто-оливковой листвы)
+    // 4. Выделение деревьев / листвы в отдельный тип TYPE_TREE (если включено)
+    const separateTrees = opts.ignoreFoliage !== false;
+    if (separateTrees) {
+      for (let i = 0; i < total; i++) {
+        if (types[i] === TYPE_EMPTY) continue;
+        const r = rawColors[i * 3];
+        const g = rawColors[i * 3 + 1];
+        const b = rawColors[i * 3 + 2];
+        const isGreenLeaf = (g - b > 14 && g >= r - 12);
+        const isOliveYellowLeaf = (g - b > 20 && r - b > 22 && Math.abs(r - g) < 30);
+        if (isGreenLeaf || isOliveYellowLeaf) {
+          types[i] = TYPE_TREE;
+        }
+      }
+      // Убираем мелкие случайные зелёные пиксели (< minTreeArea)
+      const scaleF = Math.max(1, Math.max(gridW, gridH) / 64);
+      const minTreeArea = Math.max(4, Math.round(scaleF * scaleF * 5));
+      filterSmallComponents(types, gridW, gridH, TYPE_TREE, TYPE_WALL, minTreeArea);
+
+      // Закрываем мелкие тёмные щели внутри листвы (чтобы просветы между ветками не становились окнами)
+      const closed = new Uint8Array(types);
+      for (let y = 1; y < gridH - 1; y++) {
+        for (let x = 1; x < gridW - 1; x++) {
+          const i = y * gridW + x;
+          if (types[i] !== TYPE_WALL) continue;
+          let treeNbs = 0;
+          if (types[i - 1] === TYPE_TREE) treeNbs++;
+          if (types[i + 1] === TYPE_TREE) treeNbs++;
+          if (types[i - gridW] === TYPE_TREE) treeNbs++;
+          if (types[i + gridW] === TYPE_TREE) treeNbs++;
+          if (treeNbs >= 3) closed[i] = TYPE_TREE;
+        }
+      }
+      types.set(closed);
+    }
+
+    // 5. Компенсация теней и поиск окон (только по стенам, исключая деревья и небо)
     const solidMask = new Uint8Array(total);
-    for (let i = 0; i < total; i++) solidMask[i] = types[i] !== TYPE_EMPTY ? 1 : 0;
+    for (let i = 0; i < total; i++) {
+      solidMask[i] = (types[i] !== TYPE_EMPTY && types[i] !== TYPE_TREE) ? 1 : 0;
+    }
 
     const blurRadius = Math.max(3, Math.round(Math.max(gridW, gridH) / 7));
     const localBg = maskedBoxBlur(lumas, solidMask, gridW, gridH, blurRadius);
     const comp = opts.shadowComp;
     const sens = opts.winSens;
-    const ignoreFoliage = opts.ignoreFoliage !== false;
 
     for (let i = 0; i < total; i++) {
-      if (types[i] === TYPE_EMPTY) continue;
-
-      if (ignoreFoliage) {
-        const r = rawColors[i * 3];
-        const g = rawColors[i * 3 + 1];
-        const b = rawColors[i * 3 + 2];
-        // Зелёная, оливковая и осенняя жёлто-зелёная листва (синий заметно ниже зелёного и красного)
-        const isGreenLeaf = (g - b > 14 && g >= r - 12);
-        const isOliveYellowLeaf = (g - b > 22 && r - b > 24 && Math.abs(r - g) < 28);
-        if (isGreenLeaf || isOliveYellowLeaf) continue;
-      }
-
+      if (types[i] !== TYPE_WALL) continue;
       const localDiff = localBg[i] - lumas[i];
       const globalDiff = wallColor.l - lumas[i];
       const darkness = comp * localDiff + (1 - comp) * globalDiff;
@@ -306,12 +486,12 @@ window.VoxelApp = window.VoxelApp || {};
       }
     }
 
-    // 5. Очистка мелкого шума окон
+    // 6. Очистка мелкого шума окон
     const scaleFactor = Math.max(1, Math.max(gridW, gridH) / 48);
     const minWinArea = opts.cleanNoise ? Math.max(3, Math.round(scaleFactor * scaleFactor * 2.2)) : 1;
-    filterSmallWindowComponents(types, gridW, gridH, minWinArea);
+    filterSmallComponents(types, gridW, gridH, TYPE_WINDOW, TYPE_WALL, minWinArea);
 
-    // 6. Двери: тёмные области, касающиеся нижнего ряда фасада
+    // 7. Двери
     const doorQueue = [];
     const doorVisited = new Uint8Array(total);
     const minDoorY = Math.floor(gridH * 0.72);
@@ -341,7 +521,7 @@ window.VoxelApp = window.VoxelApp || {};
       }
     }
 
-    // 7. Ручные правки кистью
+    // 8. Ручные правки кистью (включая кисть «Дерево»)
     if (manualOverrides && manualOverrides.length === total) {
       for (let i = 0; i < total; i++) {
         if (manualOverrides[i] >= 0) {
@@ -350,20 +530,46 @@ window.VoxelApp = window.VoxelApp || {};
       }
     }
 
-    // 8. Финальные цвета
-    for (let i = 0; i < total; i++) {
-      let r = rawColors[i * 3];
-      let g = rawColors[i * 3 + 1];
-      let b = rawColors[i * 3 + 2];
+    // 9. Извлекаем кластеры деревьев для отдельных 3D-моделей
+    const treeClusters = extractTreeClusters(types, rawColors, gridW, gridH);
 
-      if (opts.quantize) {
-        r = quantizeChannel(r, 10);
-        g = quantizeChannel(g, 10);
-        b = quantizeChannel(b, 10);
+    // 10. Финальные цвета вокселей фасада (за деревьями — восстановленный цвет стены с того же этажа!)
+    for (let gy = 0; gy < gridH; gy++) {
+      for (let gx = 0; gx < gridW; gx++) {
+        const i = gy * gridW + gx;
+        let r = rawColors[i * 3];
+        let g = rawColors[i * 3 + 1];
+        let b = rawColors[i * 3 + 2];
+
+        if (types[i] === TYPE_TREE) {
+          // Ищем ближайшую чистую стену на этом этаже
+          let found = false;
+          for (let rad = 1; rad < gridW; rad++) {
+            const lx = gx - rad;
+            const rx = gx + rad;
+            if (lx >= 0 && types[gy * gridW + lx] === TYPE_WALL) {
+              const si = gy * gridW + lx;
+              r = rawColors[si * 3]; g = rawColors[si * 3 + 1]; b = rawColors[si * 3 + 2];
+              found = true; break;
+            }
+            if (rx < gridW && types[gy * gridW + rx] === TYPE_WALL) {
+              const si = gy * gridW + rx;
+              r = rawColors[si * 3]; g = rawColors[si * 3 + 1]; b = rawColors[si * 3 + 2];
+              found = true; break;
+            }
+          }
+          if (!found) { r = wallColor.r; g = wallColor.g; b = wallColor.b; }
+        }
+
+        if (opts.quantize) {
+          r = quantizeChannel(r, 10);
+          g = quantizeChannel(g, 10);
+          b = quantizeChannel(b, 10);
+        }
+        colors[i * 3] = r;
+        colors[i * 3 + 1] = g;
+        colors[i * 3 + 2] = b;
       }
-      colors[i * 3] = r;
-      colors[i * 3 + 1] = g;
-      colors[i * 3 + 2] = b;
     }
 
     return {
@@ -371,7 +577,9 @@ window.VoxelApp = window.VoxelApp || {};
       height: gridH,
       types,
       colors,
-      wallColor
+      rawColors,
+      wallColor,
+      treeClusters
     };
   }
 
@@ -381,7 +589,9 @@ window.VoxelApp = window.VoxelApp || {};
     TYPE_WINDOW,
     TYPE_DOOR,
     TYPE_ROOF,
+    TYPE_TREE,
     enhanceImageData,
+    createInpaintedFacadeCanvas,
     discretizeFacade
   };
 })(window.VoxelApp);

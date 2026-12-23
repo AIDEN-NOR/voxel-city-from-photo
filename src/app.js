@@ -10,7 +10,8 @@
     1: null,
     2: 'rgba(45, 130, 216, 0.35)',
     3: 'rgba(146, 78, 34, 0.45)',
-    4: 'rgba(194, 65, 50, 0.38)'
+    4: 'rgba(194, 65, 50, 0.38)',
+    5: 'rgba(52, 168, 72, 0.48)'
   };
 
   const state = {
@@ -54,8 +55,11 @@
     ultraSharp: true,
     recessDepth: 4,
     archProtrusion: 2,
+    treeOffset: 10,
     sideWindows: true,
     autoRotate: false,
+    blockVis: { walls: true, windows: true, protrusions: true, roof: true, trees: true },
+    cleanedFacadeCanvas: null,
     scene3d: null,
     cameraInitialized: false,
 
@@ -389,13 +393,14 @@
 
   function updateGridStats() {
     if (!state.grid) return;
-    const counts = [0, 0, 0, 0, 0];
+    const counts = [0, 0, 0, 0, 0, 0];
     for (let i = 0; i < state.grid.types.length; i++) counts[state.grid.types[i]]++;
+    const tc = state.grid.treeClusters ? state.grid.treeClusters.length : 0;
     $('gridStats').innerHTML =
       `Сетка: <strong>${state.grid.width} × ${state.grid.height}</strong><br>` +
       `Стена: <strong>${counts[1]}</strong> · Окна: <strong>${counts[2]}</strong> · ` +
-      `Двери: <strong>${counts[3]}</strong> · Крыша: <strong>${counts[4]}</strong> · ` +
-      `Пусто: <strong>${counts[0]}</strong>`;
+      `Двери: <strong>${counts[3]}</strong> · Крыша: <strong>${counts[4]}</strong><br>` +
+      `Деревья: <strong>${counts[5]}</strong> кл. (отдельных моделей: <strong>${tc}</strong>) · Пусто: <strong>${counts[0]}</strong>`;
   }
 
   function renderGridCanvas() {
@@ -530,9 +535,14 @@
       state.scene3d = new Voxel3D.VoxelScene($('threeContainer'));
     }
 
+    // Очищаем 2K-фасад от деревьев (inpainting стены за кронами)
+    state.cleanedFacadeCanvas = state.rectifiedCanvas
+      ? Discretize.createInpaintedFacadeCanvas(state.rectifiedCanvas, state.grid)
+      : null;
+
     let facadeTex = null;
-    if (state.ultraSharp && state.rectifiedCanvas && window.THREE) {
-      facadeTex = new THREE.CanvasTexture(state.rectifiedCanvas);
+    if (state.ultraSharp && state.cleanedFacadeCanvas && window.THREE) {
+      facadeTex = new THREE.CanvasTexture(state.cleanedFacadeCanvas);
       facadeTex.encoding = THREE.sRGBEncoding;
       facadeTex.anisotropy = state.scene3d.getMaxAnisotropy();
     }
@@ -543,6 +553,7 @@
       sideWindows: state.sideWindows,
       recessDepth: state.recessDepth,
       archProtrusion: state.archProtrusion,
+      treeOffset: state.treeOffset,
       ultraSharp: state.ultraSharp,
       facadeTexture: facadeTex
     });
@@ -555,15 +566,22 @@
     }
     errEl.classList.add('hidden');
     state.scene3d.setAutoRotate(state.autoRotate);
+
+    // Восстанавливаем видимость блоков
+    Object.keys(state.blockVis).forEach((k) => {
+      state.scene3d.setBlockVisibility(k, state.blockVis[k]);
+    });
+
     if (resetCam) state.scene3d.resetCamera();
 
     const modeInfo = state.ultraSharp
-      ? `2K-рельеф фасада: <strong>${state.rectifiedCanvas.width}×${state.rectifiedCanvas.height}px</strong> (${res.reliefQuads} граней)`
-      : `Поверхностных вокселей: <strong>${res.solidCount + res.glassCount}</strong>`;
+      ? `2K-рельеф фасада: <strong>${state.cleanedFacadeCanvas.width}×${state.cleanedFacadeCanvas.height}px</strong>`
+      : `Вокселей корпуса: <strong>${res.solidCount + res.glassCount}</strong>`;
 
     $('voxelStats').innerHTML =
       `Габариты 3D: <strong>${res.dimensions.w} × ${res.dimensions.h} × ${res.dimensions.d}</strong><br>` +
-      modeInfo;
+      `${modeInfo}<br>` +
+      `Отдельных 3D-деревьев: <strong>${res.treeCount}</strong> (${res.treeVoxels} вокс.)`;
   }
 
   // --- Шаг 4: Библиотека зданий и Район с LOD ---
@@ -571,11 +589,12 @@
     if (!state.grid) recomputeGrid();
     if (!state.grid) return null;
 
-    // Клонируем сетку и canvas фасада, чтобы дальнейшие правки не меняли сохранённое здание
+    // Клонируем сетку и очищенный от деревьев canvas фасада
+    const srcFac = state.cleanedFacadeCanvas || state.rectifiedCanvas;
     const fc = document.createElement('canvas');
-    fc.width = state.rectifiedCanvas.width;
-    fc.height = state.rectifiedCanvas.height;
-    fc.getContext('2d').drawImage(state.rectifiedCanvas, 0, 0);
+    fc.width = srcFac.width;
+    fc.height = srcFac.height;
+    fc.getContext('2d').drawImage(srcFac, 0, 0);
 
     return {
       id: 'b_' + Date.now() + '_' + Math.floor(Math.random() * 1000),
@@ -586,7 +605,8 @@
         height: state.grid.height,
         types: new Uint8Array(state.grid.types),
         colors: new Uint8Array(state.grid.colors),
-        wallColor: { ...state.grid.wallColor }
+        wallColor: { ...state.grid.wallColor },
+        treeClusters: state.grid.treeClusters || []
       },
       depth: state.depth,
       roofType: state.roofType,
@@ -679,15 +699,20 @@
     }
 
     return {
-      version: 2,
+      version: 3,
       format: 'voxel-building-facade',
       name: state.srcName,
       width,
       height,
       depth: state.depth,
       roofType: state.roofType,
-      legend: { '0': 'empty', '1': 'wall', '2': 'window', '3': 'door', '4': 'roof' },
+      legend: { '0': 'empty', '1': 'wall', '2': 'window', '3': 'door', '4': 'roof', '5': 'tree' },
       wallColor: [wallColor.r, wallColor.g, wallColor.b],
+      trees: (state.grid.treeClusters || []).map(c => ({
+        minX: c.minX, maxX: c.maxX, minY: c.minY, maxY: c.maxY,
+        avgColor: [c.avgColor.r, c.avgColor.g, c.avgColor.b],
+        cells: c.count
+      })),
       types: typeRows,
       colors: colorRows
     };
@@ -946,6 +971,25 @@
 
     $('resetCamBtn').addEventListener('click', () => {
       if (state.scene3d) state.scene3d.resetCamera();
+    });
+
+    // Переключатели отдельных блоков 3D-модели
+    const bindBlockToggle = (id, key) => {
+      $(id).addEventListener('change', (e) => {
+        state.blockVis[key] = e.target.checked;
+        if (state.scene3d) state.scene3d.setBlockVisibility(key, state.blockVis[key]);
+      });
+    };
+    bindBlockToggle('blkWalls', 'walls');
+    bindBlockToggle('blkWindows', 'windows');
+    bindBlockToggle('blkProt', 'protrusions');
+    bindBlockToggle('blkRoof', 'roof');
+    bindBlockToggle('blkTrees', 'trees');
+
+    $('treeOffSlider').addEventListener('input', (e) => {
+      state.treeOffset = parseInt(e.target.value, 10);
+      $('treeOffVal').textContent = state.treeOffset;
+      if (state.scene3d) state.scene3d.setTreesOffset(state.treeOffset);
     });
 
     $('addToDistrictBtn').addEventListener('click', () => {
