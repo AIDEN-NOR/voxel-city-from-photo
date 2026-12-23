@@ -763,6 +763,13 @@ window.VoxelApp = window.VoxelApp || {};
       }
       reliefQuads = relief.quadCount;
 
+      // Глухая внутренняя подложка за оконными проёмами, чтобы исключить любые просветы
+      const backingGeo = new THREE.PlaneGeometry(W - 0.2, H - 0.2);
+      const backingMat = new THREE.MeshStandardMaterial({ color: 0x1b232d, roughness: 0.95 });
+      const backingMesh = new THREE.Mesh(backingGeo, backingMat);
+      backingMesh.position.set(0, H * 0.5, D * 0.5 - safeRecess - 0.45);
+      blocks.walls.add(backingMesh);
+
       // 360° додумывание: задний фасад (-Z) и торцы (±X) в выбранном архитектурном стиле
       if (opts.backTexture) {
         const backGeo = new THREE.PlaneGeometry(W, H);
@@ -1159,7 +1166,7 @@ window.VoxelApp = window.VoxelApp || {};
       const { w, h, d } = this.lastSize;
       const maxDim = Math.max(w, h, d);
       this.controls.target.set(0, h * 0.48, 0);
-      this.camera.position.set(maxDim * 0.78, h * 0.60 + maxDim * 0.16, maxDim * 1.24);
+      this.camera.position.set(maxDim * 0.92, h * 0.62 + maxDim * 0.22, maxDim * 1.52);
       this.controls.update();
     }
 

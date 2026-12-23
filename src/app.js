@@ -125,6 +125,11 @@
     state.cameraInitialized = false;
     state.rectDirty = true;
     state.sharpDirty = true;
+    state.blockVis = { walls: true, windows: true, protrusions: true, roof: true, trees: true };
+    ['blkWalls', 'blkWindows', 'blkProt', 'blkRoof', 'blkTrees'].forEach((id) => {
+      const el = $(id);
+      if (el) el.checked = true;
+    });
     autoSetAspect();
     renderPhotoCanvas();
     updateRectifiedPreview();

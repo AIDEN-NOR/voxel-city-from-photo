@@ -429,7 +429,7 @@ window.VoxelApp = window.VoxelApp || {};
       }
     }
 
-    // 4. Выделение деревьев / листвы в отдельный тип TYPE_TREE (если включено)
+    // 4. Выделение деревьев / листвы в отдельный тип TYPE_TREE (строго зелёная/оливковая листва, не трогает бежевые стены!)
     const separateTrees = opts.ignoreFoliage !== false;
     if (separateTrees) {
       for (let i = 0; i < total; i++) {
@@ -437,9 +437,10 @@ window.VoxelApp = window.VoxelApp || {};
         const r = rawColors[i * 3];
         const g = rawColors[i * 3 + 1];
         const b = rawColors[i * 3 + 2];
-        const isGreenLeaf = (g - b > 14 && g >= r - 12);
-        const isOliveYellowLeaf = (g - b > 20 && r - b > 22 && Math.abs(r - g) < 30);
-        if (isGreenLeaf || isOliveYellowLeaf) {
+        // У реальной листвы зелёный канал >= красного (или почти равен) и заметно выше синего,
+        // а бежевая/жёлтая штукатурка стен всегда имеет r > g + 6 и высокую яркость.
+        const isGreenLeaf = (g >= r - 2 && g - b > 16 && lumas[i] < 195);
+        if (isGreenLeaf) {
           types[i] = TYPE_TREE;
         }
       }
